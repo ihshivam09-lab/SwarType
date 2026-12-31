@@ -1,0 +1,15 @@
+node_modules/
+.DS_Store
+*.log
+
+# Large binary ASR model packs (~1.3 GB total).
+# Download on demand or run `npm run download-models`.
+tinyasr/models/*.gz
+tinyasr/models/*.tzf
+tinyasr/models/*.onnx
+tinyasr/models/*.bin
+tinyasr/models/*.tpar
+
+# Environment & local secrets
+.env
+.env.*

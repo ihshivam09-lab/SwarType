@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SwarType — Voice Dictation powered by TinyASR</title>
+  <link rel="icon" type="image/jpeg" href="/assets/swartype-logo.jpg">
+  <link rel="apple-touch-icon" href="/assets/swartype-logo.jpg">
+  <meta name="description" content="SwarType — Wispr Flow-inspired multilingual speech-to-text, auto-cleanup, tone adaptation, custom dictionary, voice snippets, and meeting notetaker powered by exact unmodified TinyASR WebAssembly.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">
+          <img src="/assets/swartype-logo.jpg" alt="SwarType logo">
+        </div>
+        <div>
+          SwarType
+          <span class="brand-sub">Exact TinyASR · 75+ Languages</span>
+        </div>
+      </div>
+
+      <div class="nav-tabs" role="tablist" aria-label="Workspace sections">
+        <button type="button" class="nav-tab" role="tab" id="tab-dictate" data-view="dictate" aria-selected="true">Dictate</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-notetaker" data-view="notetaker" aria-selected="false">Notetaker</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-dictionary" data-view="dictionary" aria-selected="false">Dictionary &amp; Snippets</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-languages" data-view="languages" aria-selected="false">Languages</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-history" data-view="history" aria-selected="false">History</button>
+        <button type="button" class="nav-tab" role="tab" id="tab-settings" data-view="settings" aria-selected="false">Settings</button>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="engine-pill" id="enginePill" data-state="loading" title="TinyASR WebAssembly status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="engine-text" id="engineStatusText">Loading TinyASR…</span>
+        </div>
+        <button type="button" class="icon-btn" id="openGuideBtn" aria-label="How it works & references" title="How it works & references">?</button>
+        <button type="button" class="icon-btn" id="themeBtn" aria-label="Toggle dark mode" aria-pressed="false" title="Toggle theme">◐</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div id="downloadBar" class="download-bar" hidden>
+      <span id="downloadLabel">Downloading model…</span>
+      <progress id="downloadProgress" value="0" max="100"></progress>
+    </div>
+
+    <!-- DICTATE VIEW -->
+    <section role="tabpanel" id="view-dictate" aria-labelledby="tab-dictate" tabindex="0">
+      <div class="panel-inner">
+        <div class="section-head">
+          <div>
+            <h1 class="serif-title">Speak naturally, write effortlessly.</h1>
+            <p class="section-desc">On-device speech recognition via the exact unmodified <code>tinyasr</code> WASM engine, paired with filler removal, self-corrections, custom dictionary, voice snippets, and tone adaptation.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" id="copyEditorBtn">Copy text</button>
+            <button type="button" class="btn btn-sm" id="clearEditorBtn">Clear</button>
+            <button type="button" class="btn btn-primary btn-sm" id="headerRecordBtn">Start dictation</button>
+          </div>
+        </div>
+
+        <div class="app-switcher" id="appSwitcher" aria-label="Target app tone and context"></div>
+
+        <div class="dictate-grid">
+          <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
+            <div class="composer-card" id="composerCard" data-app="gmail">
+              <div class="composer-chrome">
+                <div class="chrome-left">
+                  <span class="app-badge" id="composerAppName">Gmail</span>
+                  <span class="tone-tag" id="composerToneTag">Professional</span>
+                </div>
+                <div class="chrome-actions">
+                  <span id="composerHint" style="font-size:12px;color:var(--muted)"></span>
+                </div>
+              </div>
+
+              <div class="email-meta" id="emailMeta">
+                <div class="email-row">
+                  <span>To</span>
+                  <input type="text" id="emailTo" value="team@company.com" aria-label="Email recipient">
+                </div>
+                <div class="email-row">
+                  <span>Subject</span>
+                  <input type="text" id="emailSubject" value="Quick sync update" aria-label="Email subject">
+                </div>
+              </div>
+
+              <div class="wa-thread" id="waThread" hidden>
+                <div class="wa-msg in">Hey! Are we still meeting today?</div>
+                <div class="wa-msg out">Checking my schedule — dictating a quick reply with SwarType.</div>
+              </div>
+
+              <textarea
+                id="editorTextarea"
+                class="editor-textarea"
+                placeholder="Click here and hold Alt (or press the Flow Bubble) to start dictating directly at your cursor…"
+                aria-label="Dictation target text box"
+              ></textarea>
+
+              <div class="live-strip" id="liveStrip" hidden>
+                <span class="status-dot" style="background:var(--accent)"></span>
+                <span><span class="open-text" id="liveOpen"></span> <span class="tail-text" id="liveTail"></span></span>
+              </div>
+
+              <div class="composer-footer">
+                <div class="shortcut-hint" id="shortcutHint">
+                  Hold <kbd>Alt</kbd> to talk · Release to insert · <kbd>Esc</kbd> to cancel
+                </div>
+                <div style="display:flex;align-items:center;gap:12px">
+                  <span id="wordCountLabel">0 words</span>
+                  <button type="button" class="btn btn-sm" id="saveWavBtn" hidden>Save WAV</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="learn-banner" id="learnBanner" hidden>
+              <span id="learnText"></span>
+              <div style="display:flex;gap:6px">
+                <button type="button" class="btn btn-primary btn-sm" id="learnAddBtn">Add to dictionary</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="learnDismissBtn">Dismiss</button>
+              </div>
+            </div>
+
+            <div class="diff-card" id="diffCard" hidden>
+              <div class="diff-head">
+                <div class="diff-badges" id="diffBadges"></div>
+                <div style="display:flex;gap:6px">
+                  <button type="button" class="btn btn-sm" id="revertRawBtn">Use raw transcript</button>
+                  <button type="button" class="btn btn-sm" id="recleanBtn">Re-run cleanup</button>
+                </div>
+              </div>
+              <div class="diff-cols">
+                <div class="diff-box">
+                  <span class="diff-box-label">Raw TinyASR output</span>
+                  <div id="diffRaw"></div>
+                </div>
+                <div class="diff-box">
+                  <span class="diff-box-label" id="diffCleanLabel">SwarType cleaned</span>
+                  <div id="diffClean"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="sample-row">
+              <span class="sample-label">Try cleanup, self-correction &amp; tone pipeline (no mic needed):</span>
+              <div class="sample-pills" id="samplePills"></div>
+            </div>
+
+            <div id="audioPlayerWrap" class="card" hidden>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+                <strong style="font-size:13px">Playback &amp; Word Timestamps</strong>
+                <small id="fileRtfLabel" style="color:var(--muted)"></small>
+              </div>
+              <audio id="audioPlayer" controls style="width:100%"></audio>
+              <div class="word-stream" id="wordStream"></div>
+            </div>
+          </div>
+
+          <aside class="rail" aria-label="Voice controls">
+            <div class="rail-card">
+              <h2 class="rail-title">Voice &amp; Language</h2>
+              <div class="pebble-row">
+                <div class="pebble-label">
+                  <strong>Model pack</strong>
+                  <small>tinylid auto-detects</small>
+                </div>
+                <select id="modelSelect" class="pebble-select" aria-label="Speech model pack">
+                  <option value="auto">Auto-detect</option>
+                </select>
+              </div>
+
+              <div class="pebble-row" id="langSelectRow" hidden>
+                <div class="pebble-label">
+                  <strong>Language</strong>
+                  <small>Script / dialect</small>
+                </div>
+                <select id="langSelect" class="pebble-select" aria-label="Specific language"></select>
+              </div>
+
+              <div class="pebble-row">
+                <div class="pebble-label">
+                  <strong>Mode</strong>
+                  <small id="modeSubLabel">Hold key or click</small>
+                </div>
+                <select id="shortcutModeSelect" class="pebble-select" aria-label="Dictation mode">
+                  <option value="hold">Push to talk</option>
+                  <option value="toggle">Hands-free</option>
+                </select>
+              </div>
+
+              <div class="pebble-row">
+                <div class="pebble-label">
+                  <strong>Whisper mode</strong>
+                  <small>Boosts quiet voice</small>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="whisperToggle">
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+
+              <div class="pebble-row" id="whisperGainRow" hidden style="flex-direction:column;align-items:stretch;gap:6px">
+                <div style="display:flex;justify-content:space-between;font-size:12px">
+                  <span>Pre-gain boost</span>
+                  <strong id="whisperGainLabel">2.4×</strong>
+                </div>
+                <input type="range" id="whisperGainSlider" min="1.2" max="4.0" step="0.2" value="2.4" style="accent-color:var(--accent)">
+              </div>
+            </div>
+
+            <div class="rail-card">
+              <h2 class="rail-title">Flow Cleanup</h2>
+              <div class="pebble-row">
+                <div class="pebble-label">
+                  <strong>Auto-cleanup</strong>
+                  <small>Fillers &amp; corrections</small>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="autoCleanupToggle" checked>
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pebble-row">
+                <div class="pebble-label">
+                  <strong>Tone adaptation</strong>
+                  <small>Matches target app</small>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="toneAdaptToggle" checked>
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pebble-row">
+                <div class="pebble-label">
+                  <strong>Auto-copy output</strong>
+                  <small>Ready for Ctrl/Cmd+V</small>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="autoCopyToggle" checked>
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="rail-card" id="lidCard" hidden>
+              <h2 class="rail-title">tinylid Detection</h2>
+              <div class="lid-bars" id="lidBars"></div>
+              <small id="lidSummary" style="color:var(--muted);font-size:11.5px"></small>
+            </div>
+
+            <div class="rail-card">
+              <h2 class="rail-title">Transcribe File</h2>
+              <label class="dropzone" id="fileDropzone">
+                <strong>Drop audio or video</strong>
+                <span>WAV, MP3, M4A, MP4, WebM</span>
+                <input type="file" id="fileInput" accept="audio/*,video/*">
+              </label>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- NOTETAKER VIEW -->
+    <section role="tabpanel" id="view-notetaker" aria-labelledby="tab-notetaker" hidden="until-found">
+      <div class="panel-inner">
+        <div class="section-head">
+          <div>
+            <h1 class="serif-title">Flow Notetaker</h1>
+            <p class="section-desc">Bot-free meeting capture with live speaker tagging, clickable timestamps, extractive or LLM summaries, and action items.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" id="newNoteBtn">+ New note</button>
+            <button type="button" class="btn btn-accent btn-sm" id="noteRecordBtn">Start recording</button>
+          </div>
+        </div>
+
+        <div class="notetaker-grid">
+          <div class="notes-list" id="notesList"></div>
+          <div class="note-editor-card" id="noteEditorCard">
+            <div style="display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap">
+              <input type="text" class="note-title-input" id="noteTitleInput" aria-label="Meeting note title" placeholder="Meeting title">
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn btn-primary btn-sm" id="summarizeNoteBtn">Generate summary</button>
+                <button type="button" class="btn btn-sm" id="exportNoteBtn">Export .md</button>
+                <button type="button" class="btn btn-danger btn-sm" id="deleteNoteBtn">Delete</button>
+              </div>
+            </div>
+
+            <div class="speaker-strip" id="speakerStrip"></div>
+
+            <div id="noteSummaryWrap" class="summary-box" hidden></div>
+
+            <div class="segment-list" id="segmentList"></div>
+
+            <div class="form-row" style="padding-top:6px;border-top:1px solid var(--line)">
+              <input type="text" class="input" id="manualSegInput" placeholder="Add a manual transcript note for the active speaker…" style="flex:1">
+              <button type="button" class="btn btn-sm" id="addManualSegBtn">Add turn</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DICTIONARY & SNIPPETS VIEW -->
+    <section role="tabpanel" id="view-dictionary" aria-labelledby="tab-dictionary" hidden="until-found">
+      <div class="panel-inner">
+        <div class="section-head">
+          <div>
+            <h1 class="serif-title">Dictionary &amp; Voice Snippets</h1>
+            <p class="section-desc">Teach SwarType unique names, acronyms, and spellings—and expand short spoken triggers into templates, links, or prompts.</p>
+          </div>
+          <button type="button" class="btn btn-sm" id="exportDictBtn">Export JSON</button>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h2 style="margin:0;font-size:17px">Custom Dictionary</h2>
+            <form class="form-grid" id="addDictForm">
+              <div class="form-row">
+                <input type="text" class="input" id="dictTermInput" placeholder="Correct spelling (e.g., Wispr Flow)" required style="flex:1">
+                <input type="text" class="input" id="dictAliasInput" placeholder="Often heard as (e.g., whisper flow)" style="flex:1">
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start">Add word</button>
+            </form>
+            <div class="item-list" id="dictList"></div>
+          </div>
+
+          <div class="card">
+            <h2 style="margin:0;font-size:17px">Voice Snippets</h2>
+            <form class="form-grid" id="addSnippetForm">
+              <div class="form-row">
+                <input type="text" class="input" id="snipTriggerInput" placeholder="Trigger phrase (e.g., my calendar link)" required style="flex:1">
+                <input type="text" class="input" id="snipCatInput" placeholder="Category (Links, Email…)" style="width:200px">
+              </div>
+              <textarea class="textarea" id="snipExpansionInput" rows="3" placeholder="Expanded text, URL, email template, or AI prompt…" required></textarea>
+              <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start">Save snippet</button>
+            </form>
+            <div class="item-list" id="snippetList"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- LANGUAGES HUB VIEW -->
+    <section role="tabpanel" id="view-languages" aria-labelledby="tab-languages" hidden="until-found">
+      <div class="panel-inner">
+        <div class="section-head">
+          <div>
+            <h1 class="serif-title">75+ Languages, On-Device</h1>
+            <p class="section-desc">Every model pack below is served verbatim from the cloned <code>dkaraush/tinyasr/models/</code> directory (~30–38 MB each, INT4 Zipformer + <code>tinylid</code> auto-detection).</p>
+          </div>
+        </div>
+
+        <div class="filter-row">
+          <div class="filter-pills" id="langFilters">
+            <button type="button" class="filter-pill" data-group="all" aria-pressed="true">All packs</button>
+            <button type="button" class="filter-pill" data-group="indic" aria-pressed="false">Indic (Hindi, Marathi, Tamil…)</button>
+            <button type="button" class="filter-pill" data-group="europe" aria-pressed="false">European</button>
+            <button type="button" class="filter-pill" data-group="asia" aria-pressed="false">Asian &amp; Middle East</button>
+            <button type="button" class="filter-pill" data-group="loaded" aria-pressed="false">Loaded</button>
+          </div>
+          <input type="search" class="input" id="langSearchInput" placeholder="Search language or code…" style="max-width:290px">
+        </div>
+
+        <div class="lang-grid" id="langGrid"></div>
+      </div>
+    </section>
+
+    <!-- HISTORY VIEW -->
+    <section role="tabpanel" id="view-history" aria-labelledby="tab-history" hidden="until-found">
+      <div class="panel-inner">
+        <div class="section-head">
+          <div>
+            <h1 class="serif-title">Dictation History</h1>
+            <p class="section-desc">Inspect every committed utterance, compare raw vs cleaned text, or re-insert into your editor.</p>
+          </div>
+          <button type="button" class="btn btn-danger btn-sm" id="clearHistoryBtn">Clear history</button>
+        </div>
+
+        <div class="stats-strip" id="historyStats"></div>
+        <input type="search" class="input" id="historySearchInput" placeholder="Filter history by text, app, or language…" style="max-width:360px">
+        <div class="item-list" id="historyList"></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS VIEW -->
+    <section role="tabpanel" id="view-settings" aria-labelledby="tab-settings" hidden="until-found">
+      <div class="panel-inner">
+        <div class="section-head">
+          <div>
+            <h1 class="serif-title">Settings &amp; Engine</h1>
+            <p class="section-desc">Customize dictation shortcuts, audio capture, optional LLM polish, and inspect exact TinyASR diagnostics.</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h2 style="margin:0;font-size:17px">Shortcuts &amp; Audio</h2>
+            <div class="pebble-row">
+              <div class="pebble-label">
+                <strong>Dictation shortcut key</strong>
+                <small>Works anywhere outside inputs</small>
+              </div>
+              <select id="settingShortcutKey" class="pebble-select">
+                <option value="Alt">Alt / Option</option>
+                <option value="Shift">Shift</option>
+                <option value="CapsLock">Caps Lock</option>
+                <option value="Control">Control</option>
+              </select>
+            </div>
+            <div class="pebble-row">
+              <div class="pebble-label">
+                <strong>Raw microphone capture</strong>
+                <small>Recommended by TinyASR</small>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="settingRawMic" checked>
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="pebble-row">
+              <div class="pebble-label">
+                <strong>Auto-greeting for Gmail</strong>
+                <small>Adds "Hi," when missing</small>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="settingAutoGreeting">
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="pebble-row">
+              <div class="pebble-label">
+                <strong>Show floating Flow Bubble</strong>
+                <small>Draggable quick mic pill</small>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="settingBubbleVisible" checked>
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 style="margin:0;font-size:17px">Optional LLM Polish (BYO Key)</h2>
+            <p style="margin:0;font-size:13px;color:var(--muted)">SwarType runs 100% locally offline by default. Optionally add your own Gemini or OpenAI API key (stored only in your browser's <code>localStorage</code>) for deeper grammar &amp; self-correction rewriting and meeting summaries.</p>
+            <select id="settingLlmProvider" class="input" aria-label="LLM Provider">
+              <option value="none">Local rule-based engine only (private, free)</option>
+              <option value="gemini">Google Gemini (gemini-2.0-flash)</option>
+              <option value="openai">OpenAI (gpt-4o-mini)</option>
+            </select>
+            <input type="password" id="settingLlmKey" class="input" placeholder="Paste API key (optional, stored locally only)" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+            <h2 style="margin:0;font-size:17px">Exact TinyASR Engine Diagnostics</h2>
+            <a class="btn btn-sm" href="/tinyasr/web/index.html" target="_blank" rel="noopener">Open original TinyASR demo ↗</a>
+          </div>
+          <div id="diagnosticsGrid" class="stats-strip"></div>
+          <p style="margin:0;font-size:12.5px;color:var(--muted)">
+            <strong>About Universal Dictation in Browsers:</strong> For security, web apps cannot inject keystrokes directly into separate native OS apps like desktop VS Code or WhatsApp. SwarType inserts text directly at your cursor across all target-app surfaces here <em>and</em> auto-copies every cleaned utterance to your clipboard so you can paste instantly with <kbd>Ctrl+V</kbd> / <kbd>Cmd+V</kbd> anywhere.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Draggable Floating Flow Bubble -->
+  <div class="flow-bubble" id="flowBubble" role="region" aria-label="Floating Flow voice bubble">
+    <div class="bubble-grip" aria-hidden="true" title="Drag to reposition">
+      <span></span><span></span><span></span>
+    </div>
+    <div class="bubble-wave" id="bubbleWave" aria-hidden="true">
+      <i></i><i></i><i></i><i></i><i></i>
+    </div>
+    <div class="bubble-meta">
+      <strong id="bubbleState">Ready</strong>
+      <small id="bubbleLang">AUTO · GMAIL</small>
+    </div>
+    <button type="button" class="bubble-btn" id="bubbleCancelBtn" hidden aria-label="Cancel recording">✕</button>
+    <button type="button" class="bubble-btn mic" id="bubbleMicBtn" aria-label="Start dictation">Dictate</button>
+  </div>
+
+  <!-- Onboarding & Open UI Reference Dialog -->
+  <dialog id="guideDialog" closedby="any" aria-labelledby="guideDialogTitle">
+    <div class="dialog-head">
+      <div class="dialog-brand">
+        <img class="dialog-logo" src="/assets/swartype-logo.jpg" alt="SwarType logo">
+        <h2 id="guideDialogTitle">How SwarType Works</h2>
+      </div>
+      <button type="button" class="icon-btn" id="closeGuideBtn" aria-label="Close dialog">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="onboard-slide" id="onboardSlide"></div>
+      <div class="onboard-dots" id="onboardDots"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <button type="button" class="btn btn-sm" id="onboardPrevBtn">Previous</button>
+        <button type="button" class="btn btn-primary btn-sm" id="onboardNextBtn">Next</button>
+      </div>
+
+      <div style="border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:8px">
+        <strong style="font-size:13px">Open UI &amp; TinyASR Grounding</strong>
+        <div class="ref-row">
+          <strong>Wispr Flow — 21ar/open-ui (2283354566 / 1021040335)</strong>
+          Obsidian pill bubble, warm ivory surfaces, 5-bar waveform identity, onboarding slide flow.
+        </div>
+        <div class="ref-row">
+          <strong>Granola — 21ar/open-ui (2070659804 / 1414948642)</strong>
+          Editorial serif headers, organic sage highlights, clean meeting notepad layout.
+        </div>
+        <div class="ref-row">
+          <strong>Claude — 21ar/open-ui (2816441052 / 1337818283)</strong>
+          Pebble rounded setting rows and audio-reactive terracotta border glow.
+        </div>
+        <div class="ref-row">
+          <strong>dkaraush/tinyasr (Exact unmodified engine)</strong>
+          Mounted directly from <code>/tinyasr/web/</code> and <code>/tinyasr/models/</code> with zero edits to Rust, WASM, or worker logic.
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

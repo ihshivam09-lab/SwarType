@@ -1,0 +1,15 @@
+{
+  "name": "swartype",
+  "version": "1.0.0",
+  "description": "SwarType — Wispr Flow-inspired multilingual Speech-to-Text web app powered by the exact unmodified TinyASR WebAssembly engine and Open UI design references.",
+  "type": "module",
+  "scripts": {
+    "prepare:tinyasr": "node extract-tinyasr.mjs",
+    "download-models": "node scripts/download-models.mjs",
+    "start": "node extract-tinyasr.mjs && node server.mjs",
+    "dev": "node extract-tinyasr.mjs && node server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,6 +1,6 @@
 // Exact unmodified TinyASR browser bridge.
 // Loads verbatim worker scripts (threadsSrc, workerSrc, helperSrc, lidSrc) and
-// model/language tables extracted from /home/antigravity/tinyasr/web/index.html.
+// model/language tables extracted from /tinyasr/web/index.html.
 // No modifications are made to TinyASR's Rust, WASM, or worker code.
 
 const WASM_BASE = "/tinyasr/web/";
@@ -10,6 +10,13 @@ const MODEL_BASE = "/tinyasr/models/";
 const CODES = { nn: "no-Nynorsk", kmr: "ku-Kurmanji", ckb: "ku-Sorani" };
 
 const baseTag = (t) => t.split("-")[0].toLowerCase();
+
+function isMobileOrConstrained() {
+  const ua = navigator.userAgent || "";
+  const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const lowMem = typeof navigator.deviceMemory === "number" && navigator.deviceMemory <= 4;
+  return mobile || lowMem;
+}
 
 function variantName(tag) {
   const p = tag.split("-").slice(1);
@@ -37,10 +44,26 @@ function variantName(tag) {
   return (known.every(Boolean) ? known.map((s) => s.charAt(0).toUpperCase() + s.slice(1)) : p.map(cap)).join(", ");
 }
 
+async function fetchWithRetry(url, retries = 2) {
+  let lastErr;
+  for (let i = 0; i <= retries; i++) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) return r;
+      if (r.status === 404) return r; // caller handles 404 fallback
+      lastErr = new Error(`${url}: HTTP ${r.status}`);
+    } catch (err) {
+      lastErr = err;
+    }
+    if (i < retries) await new Promise((res) => setTimeout(res, 600 * (i + 1)));
+  }
+  throw lastErr || new Error(`Failed to fetch ${url}`);
+}
+
 async function fetchModelFile(url) {
-  const r = await fetch(url + ".gz");
+  const r = await fetchWithRetry(url + ".gz");
   if (r.ok) return r;
-  const plain = await fetch(url);
+  const plain = await fetchWithRetry(url);
   if (!plain.ok) throw new Error(`${url}: ${plain.status} ${plain.statusText}`);
   return plain;
 }
@@ -48,20 +71,28 @@ async function fetchModelFile(url) {
 async function gunzip(buf) {
   const b = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
   if (b[0] !== 0x1f || b[1] !== 0x8b) return buf;
+  if (typeof DecompressionStream !== "function") {
+    throw new Error("This browser does not support DecompressionStream for gzipped TinyASR models. Please update Chrome/Safari/Firefox.");
+  }
   return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
 }
 
 const getBytes = (url) =>
-  fetch(url).then((r) => {
+  fetchWithRetry(url).then((r) => {
     if (!r.ok) throw new Error(`${url}: ${r.status}`);
     return r.arrayBuffer();
   });
 
-// Exact relaxed-SIMD selection logic from tinyasr/web/index.html
+// Exact relaxed-SIMD selection logic from tinyasr/web/index.html with safe plain fallback
 const pickWasm = (name) =>
   getBytes(`${WASM_BASE}${name}-relaxed.wasm`)
     .catch(() => null)
-    .then((b) => (b && WebAssembly.validate(b) ? b : getBytes(`${WASM_BASE}${name}.wasm`)));
+    .then((b) => {
+      try {
+        if (b && WebAssembly.validate(b)) return b;
+      } catch {}
+      return getBytes(`${WASM_BASE}${name}.wasm`);
+    });
 
 // Exact speechOnly VAD prefilter for tinylid from tinyasr/web/index.html
 function speechOnly(a) {
@@ -147,18 +178,23 @@ export class TinyASREngine {
     this.loaded = {};
     this.loading = {};
     this.ready = false;
-    this.threads = self.crossOriginIsolated && typeof SharedArrayBuffer === "function"
-      ? Math.min(4, navigator.hardwareConcurrency || 1)
-      : 1;
+    this.initializing = false;
+    this.initError = null;
+    this.initTimer = null;
+    this.safeMode = isMobileOrConstrained();
+    this.threads =
+      !this.safeMode && self.crossOriginIsolated && typeof SharedArrayBuffer === "function"
+        ? Math.min(4, navigator.hardwareConcurrency || 1)
+        : 1;
     this.actualThreads = 1;
     this.recording = null;
     this.recAudio = [];
     this.fileMode = false;
-    this.selectedModel = "auto"; // "auto" or model index
+    this.selectedModel = "auto";
     this.selectedLang = "en";
     this.whisperMode = false;
     this.whisperGain = 2.4;
-    this.rawMic = true;
+    this.rawMic = !isMobileOrConstrained(); // Mobile mics often require browser gain/processing
     this.frozenWords = [];
     this.openWords = [];
     this.tailWords = [];
@@ -246,101 +282,206 @@ export class TinyASREngine {
     return w;
   }
 
-  async init() {
-    this.cb.onStatus?.("Loading exact TinyASR WebAssembly engine…", "loading");
-    const res = await fetch("/vendor/tinyasr/runtime.json");
-    if (!res.ok) throw new Error(`Failed to load TinyASR runtime manifest: ${res.status}`);
-    this.runtime = await res.json();
-
-    // Boot tinylid in parallel (non-fatal)
-    this.bootLid().catch((err) => console.warn("tinylid unavailable:", err));
-
-    const [wasm, vad, para, mt] = await Promise.all([
-      pickWasm("tinyasr"),
-      fetchModelFile(MODEL_BASE + "silero_vad.onnx").then((r) => r.arrayBuffer()).then(gunzip),
-      fetchModelFile(MODEL_BASE + "tinypar.tpar").then((r) => r.arrayBuffer()).then(gunzip).catch(() => null),
-      this.threads > 1 ? pickWasm("tinyasr-mt").catch(() => null) : null,
-    ]);
-
-    this.worker = this.spawnWorker(this.runtime.workerSrc);
-    this.worker.onmessage = (ev) => this.handleWorkerMessage(ev);
-    this.worker.onerror = (err) => {
-      this.cb.onError?.(err.message || "TinyASR worker error");
-    };
-
-    const transfers = [wasm, vad];
-    if (para) transfers.push(para);
-    if (mt) transfers.push(mt);
-
-    this.worker.postMessage(
-      {
-        type: "init",
-        wasm,
-        vad,
-        para,
-        mt,
-        threads: this.threads,
-        helper: this.runtime.helperSrc,
-      },
-      transfers
-    );
+  terminateWorkers() {
+    clearTimeout(this.initTimer);
+    if (this.worker) {
+      try { this.worker.terminate(); } catch {}
+      this.worker = null;
+    }
+    if (this.lid) {
+      try { this.lid.terminate(); } catch {}
+      this.lid = null;
+    }
+    this.lidLangs = null;
+    this.loaded = {};
+    this.loading = {};
   }
 
-  async bootLid() {
-    const [wasm, model, mt] = await Promise.all([
-      pickWasm("tinyasr"),
-      fetchModelFile(MODEL_BASE + "tinylid.bin").then((r) => r.arrayBuffer()).then(gunzip),
-      this.threads > 1 ? pickWasm("tinyasr-mt").catch(() => null) : null,
-    ]);
-    this.lid = this.spawnWorker(this.runtime.lidSrc);
-    this.lid.onmessage = (ev) => {
-      const m = ev.data;
-      if (m.type === "ready") {
-        this.lidLangs = m.langs;
-        this.cb.onLidReady?.(m.langs, m.threads);
-      } else if (m.type === "probs") {
-        this.lidWait[m.id]?.(m.probs);
-        delete this.lidWait[m.id];
+  async init({ forceSingleThread = false } = {}) {
+    if (this.initializing) return;
+    this.initializing = true;
+    this.ready = false;
+    this.initError = null;
+    this.terminateWorkers();
+
+    if (forceSingleThread) {
+      this.safeMode = true;
+      this.threads = 1;
+    } else if (!this.safeMode && self.crossOriginIsolated && typeof SharedArrayBuffer === "function") {
+      this.threads = Math.min(4, navigator.hardwareConcurrency || 1);
+    } else {
+      this.threads = 1;
+    }
+
+    try {
+      this.cb.onStatus?.("Loading TinyASR…", "loading");
+      if (!this.runtime) {
+        const res = await fetchWithRetry("/vendor/tinyasr/runtime.json");
+        if (!res.ok) throw new Error(`Failed to load TinyASR runtime manifest (${res.status})`);
+        this.runtime = await res.json();
       }
-    };
-    const transfers = [wasm, model];
-    if (mt) transfers.push(mt);
-    this.lid.postMessage(
-      {
-        type: "init",
-        wasm,
-        model,
-        mt,
-        threads: this.threads,
-        helper: this.runtime.helperSrc,
-      },
-      transfers
-    );
+
+      const [wasm, vad, para, mt] = await Promise.all([
+        pickWasm("tinyasr"),
+        fetchModelFile(MODEL_BASE + "silero_vad.onnx").then((r) => r.arrayBuffer()).then(gunzip),
+        fetchModelFile(MODEL_BASE + "tinypar.tpar").then((r) => r.arrayBuffer()).then(gunzip).catch(() => null),
+        this.threads > 1 ? pickWasm("tinyasr-mt").catch(() => null) : null,
+      ]);
+
+      this.worker = this.spawnWorker(this.runtime.workerSrc);
+      this.worker.onmessage = (ev) => this.handleWorkerMessage(ev);
+      this.worker.onerror = (err) => {
+        const msg = err?.message || "TinyASR worker failed to start.";
+        // Automatically fall back to single-thread WASM once if multi-threaded boot crashed
+        if (!this.ready && this.threads > 1) {
+          console.warn("MT worker crashed, retrying in single-thread safe mode:", msg);
+          this.initializing = false;
+          this.init({ forceSingleThread: true });
+          return;
+        }
+        this.initError = msg;
+        this.initializing = false;
+        clearTimeout(this.initTimer);
+        this.cb.onInitError?.(msg);
+        this.cb.onError?.(msg);
+        this.cb.onStatus?.("Engine error", "error");
+      };
+
+      // Guard against silent worker hang (especially on constrained mobile WebViews)
+      this.initTimer = setTimeout(() => {
+        if (!this.ready) {
+          if (this.threads > 1) {
+            console.warn("MT worker timed out, retrying in single-thread safe mode");
+            this.initializing = false;
+            this.init({ forceSingleThread: true });
+          } else {
+            const msg = "TinyASR initialization timed out. Tap Retry to reload.";
+            this.initError = msg;
+            this.initializing = false;
+            this.cb.onInitError?.(msg);
+            this.cb.onStatus?.("Engine error", "error");
+          }
+        }
+      }, 20000);
+
+      const transfers = [wasm, vad];
+      if (para) transfers.push(para);
+      if (mt) transfers.push(mt);
+
+      this.worker.postMessage(
+        {
+          type: "init",
+          wasm,
+          vad,
+          para,
+          mt,
+          threads: this.threads,
+          helper: this.runtime.helperSrc,
+        },
+        transfers
+      );
+    } catch (err) {
+      const msg = err?.message || String(err);
+      this.initError = msg;
+      this.initializing = false;
+      clearTimeout(this.initTimer);
+      this.cb.onInitError?.(msg);
+      this.cb.onStatus?.("Engine error", "error");
+      throw err;
+    }
+  }
+
+  // Boot tinylid AFTER main worker is ready so mobile RAM/bandwidth never collide during startup
+  async bootLid() {
+    if (this.lid) return;
+    try {
+      const useThreads = !this.safeMode && this.actualThreads > 1 ? Math.min(2, this.actualThreads) : 1;
+      const [wasm, model, mt] = await Promise.all([
+        pickWasm("tinyasr"),
+        fetchModelFile(MODEL_BASE + "tinylid.bin").then((r) => r.arrayBuffer()).then(gunzip),
+        useThreads > 1 ? pickWasm("tinyasr-mt").catch(() => null) : null,
+      ]);
+      this.lid = this.spawnWorker(this.runtime.lidSrc);
+      this.lid.onmessage = (ev) => {
+        const m = ev.data;
+        if (m.type === "ready") {
+          this.lidLangs = m.langs;
+          this.cb.onLidReady?.(m.langs, m.threads);
+        } else if (m.type === "probs") {
+          this.lidWait[m.id]?.(m.probs);
+          delete this.lidWait[m.id];
+        }
+      };
+      this.lid.onerror = (err) => {
+        console.warn("tinylid worker error (non-fatal):", err?.message || err);
+        this.lid = null;
+      };
+      const transfers = [wasm, model];
+      if (mt) transfers.push(mt);
+      this.lid.postMessage(
+        {
+          type: "init",
+          wasm,
+          model,
+          mt,
+          threads: useThreads,
+          helper: this.runtime.helperSrc,
+        },
+        transfers
+      );
+    } catch (err) {
+      console.warn("tinylid unavailable (non-fatal):", err);
+    }
   }
 
   handleWorkerMessage(ev) {
     const m = ev.data;
     if (m.type === "ready") {
+      clearTimeout(this.initTimer);
+      this.initializing = false;
       this.ready = true;
+      this.initError = null;
       this.actualThreads = m.threads || 1;
+      this.cb.onInitError?.(null);
       this.cb.onReady?.({
         threads: this.actualThreads,
         isolated: Boolean(self.crossOriginIsolated),
         sha256: this.runtime.sourceSha256,
         models: this.MODELS,
+        safeMode: this.safeMode,
       });
       this.cb.onStatus?.(
-        `Ready · ${this.actualThreads > 1 ? `${this.actualThreads} WASM threads` : "Single-thread WASM"} · ${this.MODELS.length} packs`,
+        `Ready · ${this.actualThreads > 1 ? `${this.actualThreads} threads` : "1 thread"} · ${this.MODELS.length} packs`,
         "ready"
       );
+      // Boot language auto-detection cleanly after main engine is ready
+      this.bootLid();
     } else if (m.type === "loaded") {
       this.loaded[m.file] = true;
       this.cb.onDownload?.(null);
       this.cb.onModelLoaded?.(m.file, m.ms);
       this.loading[m.file]?.done();
     } else if (m.type === "error") {
-      this.cb.onError?.(m.text);
-      this.cb.onStatus?.(`Error: ${m.text}`, "error");
+      const msg = m.text || "TinyASR worker error";
+      if (!this.ready && this.threads > 1) {
+        this.initializing = false;
+        this.init({ forceSingleThread: true });
+        return;
+      }
+      if (!this.ready) {
+        this.initError = msg;
+        this.initializing = false;
+        clearTimeout(this.initTimer);
+        this.cb.onInitError?.(msg);
+      }
+      // Reject any pending model loads cleanly so UI doesn't hang
+      for (const key of Object.keys(this.loading)) {
+        this.loading[key]?.fail?.(new Error(msg));
+        delete this.loading[key];
+      }
+      this.cb.onDownload?.(null);
+      this.cb.onError?.(msg);
+      this.cb.onStatus?.("Engine error", "error");
     } else if (m.type === "events") {
       if (m.reset) {
         this.frozenWords = [];
@@ -398,31 +539,41 @@ export class TinyASREngine {
     if (this.loaded[M.file]) return Promise.resolve();
     if (this.loading[M.file]) return this.loading[M.file].p;
 
-    let done;
-    const p = new Promise((r) => (done = r));
-    this.loading[M.file] = { p, done };
+    let done, fail;
+    const p = new Promise((res, rej) => {
+      done = res;
+      fail = rej;
+    });
+    this.loading[M.file] = { p, done, fail };
 
     (async () => {
       try {
         this.cb.onDownload?.({ file: M.file, name: M.name, loaded: 0, total: M.mb * 1e6, stage: "downloading" });
         const r = await fetchModelFile(MODEL_BASE + M.file);
         const total = +r.headers.get("content-length") || M.mb * 1e6;
-        const rd = r.body.getReader();
-        const parts = [];
-        let got = 0;
-        for (;;) {
-          const { done: d, value } = await rd.read();
-          if (d) break;
-          parts.push(value);
-          got += value.length;
-          this.cb.onDownload?.({ file: M.file, name: M.name, loaded: got, total, stage: "downloading" });
+        const rd = r.body?.getReader?.();
+        let rawBuf;
+        if (rd) {
+          const parts = [];
+          let got = 0;
+          for (;;) {
+            const { done: d, value } = await rd.read();
+            if (d) break;
+            parts.push(value);
+            got += value.length;
+            this.cb.onDownload?.({ file: M.file, name: M.name, loaded: got, total, stage: "downloading" });
+          }
+          rawBuf = await new Blob(parts).arrayBuffer();
+        } else {
+          rawBuf = await r.arrayBuffer();
         }
         this.cb.onDownload?.({ file: M.file, name: M.name, loaded: total, total, stage: "initializing" });
-        const buf = await gunzip(await new Blob(parts).arrayBuffer());
+        const buf = await gunzip(rawBuf);
         this.worker.postMessage({ type: "model", file: M.file, buf }, [buf]);
       } catch (err) {
         delete this.loading[M.file];
         this.cb.onDownload?.(null);
+        fail(err);
         this.cb.onError?.(`Could not download ${M.file}: ${err.message}`);
       }
     })();
@@ -461,14 +612,20 @@ export class TinyASREngine {
     return r.top.find((t) => t.lang in this.MODEL_OF && t.p >= 0.1) || null;
   }
 
-  async openMic(raw, onChunk) {
+  async getMicStream(raw) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Microphone API requires HTTPS and browser permission.");
+    }
     const constraints = {
       audio: raw
         ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
         : { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     };
-    const stream = await navigator.mediaDevices.getUserMedia(constraints);
-    const ctx = new AudioContext();
+    return navigator.mediaDevices.getUserMedia(constraints);
+  }
+
+  async attachAudioWorklet(stream, onChunk) {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
     const proc = `class P extends AudioWorkletProcessor{constructor(){super();this.r=sampleRate/16000;this.t=0;this.p=0;this.q=0;this.o=[]}
 process(i){const c=i[0][0];if(!c)return true;const r=this.r,n=c.length,x=new Float32Array(n);
 for(let j=0;j<n;j++){const a=j>0?c[j-1]:this.p,b=c[j],d=j+1<n?c[j+1]:c[j];x[j]=r>=2?(a+b+d)/3:b}
@@ -477,18 +634,22 @@ this.t=t-n;this.p=c[n-1];this.q=x[n-1];
 if(this.o.length>=640){const o=Float32Array.from(this.o);this.o=[];this.port.postMessage(o,[o.buffer])}return true}}
 registerProcessor("p",P)`;
     const workletUrl = URL.createObjectURL(new Blob([proc], { type: "text/javascript" }));
-    await ctx.audioWorklet.addModule(workletUrl);
-    URL.revokeObjectURL(workletUrl);
-    const src = ctx.createMediaStreamSource(stream);
-    const node = new AudioWorkletNode(ctx, "p");
-    node.port.onmessage = (ev) => onChunk(ev.data);
-    src.connect(node);
-    if (ctx.state === "suspended") await ctx.resume();
-    return { stream, ctx };
+    try {
+      await ctx.audioWorklet.addModule(workletUrl);
+      const src = ctx.createMediaStreamSource(stream);
+      const node = new AudioWorkletNode(ctx, "p");
+      node.port.onmessage = (ev) => onChunk(ev.data);
+      src.connect(node);
+      if (ctx.state === "suspended") await ctx.resume();
+      return { stream, ctx, node };
+    } finally {
+      URL.revokeObjectURL(workletUrl);
+    }
   }
 
   closeMic(m) {
     if (!m) return;
+    try { m.node?.disconnect(); } catch {}
     m.stream?.getTracks().forEach((t) => t.stop());
     m.ctx?.close().catch(() => {});
   }
@@ -499,14 +660,18 @@ registerProcessor("p",P)`;
     const g = this.whisperGain;
     const out = new Float32Array(chunk.length);
     for (let i = 0; i < chunk.length; i++) {
-      // Soft knee limiter via tanh to prevent clipping on sudden loud noises
       out[i] = Math.tanh(chunk[i] * g);
     }
     return out;
   }
 
   async startRecording({ modelIndex = this.selectedModel, lang = this.selectedLang } = {}) {
-    if (!this.ready) throw new Error("TinyASR engine is still loading.");
+    if (this.initError) {
+      throw new Error(`TinyASR failed to load: ${this.initError}`);
+    }
+    if (!this.ready) {
+      throw new Error("TinyASR engine is still loading — please wait a moment.");
+    }
     if (this.recording) this.stopRecording();
 
     this.fileMode = false;
@@ -521,10 +686,30 @@ registerProcessor("p",P)`;
     const targetModel = this.MODELS[mi];
     if (!targetModel) throw new Error("Selected model pack is unavailable.");
 
-    if (!this.loaded[targetModel.file]) {
-      this.cb.onStatus?.(`Downloading ${targetModel.name} (${targetModel.mb} MB)…`, "loading");
+    // Request mic permission IMMEDIATELY inside the user click gesture (critical on Android Chrome / Safari!)
+    let raw = this.rawMic;
+    let stream = null;
+    try {
+      stream = await this.getMicStream(raw);
+    } catch (err) {
+      // If raw constraints failed on mobile hardware, retry with standard browser audio
+      if (raw && err?.name === "OverconstrainedError") {
+        raw = false;
+        stream = await this.getMicStream(false);
+      } else {
+        throw err;
+      }
     }
-    await this.getModel(mi);
+
+    try {
+      if (!this.loaded[targetModel.file]) {
+        this.cb.onStatus?.(`Downloading ${targetModel.name} (${targetModel.mb} MB)…`, "loading");
+      }
+      await this.getModel(mi);
+    } catch (err) {
+      stream.getTracks().forEach((t) => t.stop());
+      throw err;
+    }
 
     this.currentLang = startLang;
     const rec = {
@@ -539,7 +724,6 @@ registerProcessor("p",P)`;
 
     let peak = 0;
     let heard = 0;
-    let raw = this.rawMic;
 
     const onChunk = (rawChunk) => {
       const x = this.applyWhisperGain(rawChunk);
@@ -558,14 +742,15 @@ registerProcessor("p",P)`;
           raw = false;
           heard = 0;
           this.closeMic(this.recording);
-          this.openMic(false, onChunk)
+          this.getMicStream(false)
+            .then((s2) => this.attachAudioWorklet(s2, onChunk))
             .then((m) => {
               if (this.recording?.rec === rec) Object.assign(this.recording, m);
               else this.closeMic(m);
             })
             .catch((err) => this.cb.onError?.("Microphone: " + err.message));
         } else if (heard < 2 * 16000 + x.length) {
-          this.cb.onStatus?.("No sound detected from microphone — check your input device or unmute.", "warn");
+          this.cb.onStatus?.("No sound detected — check your mic input", "warn");
         }
       }
 
@@ -574,18 +759,25 @@ registerProcessor("p",P)`;
       if (rec.isAuto) this.autoStep(rec);
     };
 
-    const { stream, ctx } = await this.openMic(raw, onChunk);
+    let micHandle;
+    try {
+      micHandle = await this.attachAudioWorklet(stream, onChunk);
+    } catch (err) {
+      stream.getTracks().forEach((t) => t.stop());
+      throw new Error(`Audio pipeline error: ${err.message}`);
+    }
+
     this.worker.postMessage({
       type: "start",
       file: targetModel.file,
       lang: this.codeFor(targetModel.file, startLang),
     });
-    this.recording = { stream, ctx, rec };
+    this.recording = { ...micHandle, rec };
     this.cb.onRecordingState?.(true, startLang, targetModel);
     this.cb.onStatus?.(
       isAuto
-        ? `Listening… (${this.langName(startLang)}, auto-detecting)`
-        : `Listening… (${this.langName(startLang)})`,
+        ? `Listening · ${this.langName(startLang)} (auto)`
+        : `Listening · ${this.langName(startLang)}`,
       "listening"
     );
   }
@@ -612,7 +804,7 @@ registerProcessor("p",P)`;
         rec.confirmed = true;
         this.saveLang(r.lang);
         if (this.recording?.rec === rec) {
-          this.cb.onStatus?.(`Listening… ${this.langName(r.lang)} (${Math.round(100 * r.p)}%)`, "listening");
+          this.cb.onStatus?.(`Listening · ${this.langName(r.lang)} (${Math.round(100 * r.p)}%)`, "listening");
         }
         return;
       }
@@ -684,7 +876,7 @@ registerProcessor("p",P)`;
     if (r.rec?.isAuto) this.finalCheck(r.rec);
     this.worker.postMessage({ type: "stop" });
     this.cb.onRecordingState?.(false, this.currentLang || this.lastLang(), null);
-    this.cb.onStatus?.("Finalizing transcript…", "processing");
+    this.cb.onStatus?.("Finalizing…", "processing");
   }
 
   cancelRecording() {
@@ -700,10 +892,11 @@ registerProcessor("p",P)`;
     this.tailWords = [];
     this.worker.postMessage({ type: "stop" });
     this.cb.onRecordingState?.(false, this.currentLang || this.lastLang(), null);
-    this.cb.onStatus?.("Cancelled.", "ready");
+    this.cb.onStatus?.("Cancelled", "ready");
   }
 
   async transcribeFile(file) {
+    if (this.initError) throw new Error(`TinyASR failed to load: ${this.initError}`);
     if (!this.ready) throw new Error("TinyASR engine is still loading.");
     if (this.recording) this.stopRecording();
     this.fileMode = true;
@@ -712,7 +905,7 @@ registerProcessor("p",P)`;
     this.tailWords = [];
     this.cb.onStatus?.(`Decoding ${file.name}…`, "processing");
 
-    const tmp = new AudioContext();
+    const tmp = new (window.AudioContext || window.webkitAudioContext)();
     const dec = await tmp.decodeAudioData(await file.arrayBuffer());
     await tmp.close();
     const off = new OfflineAudioContext(1, Math.ceil(dec.duration * 16000), 16000);
@@ -752,7 +945,7 @@ registerProcessor("p",P)`;
     const M = this.MODELS[mi];
     await this.getModel(mi);
     this.currentLang = L;
-    this.cb.onStatus?.(`Transcribing in ${this.langName(L)}…`, "processing");
+    this.cb.onStatus?.(`Transcribing · ${this.langName(L)}…`, "processing");
     this.worker.postMessage({ type: "file", file: M.file, x, lang: this.codeFor(M.file, L) }, [x.buffer]);
     return { lang: L, model: M, duration: dec.duration };
   }

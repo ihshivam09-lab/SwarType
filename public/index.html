@@ -6,7 +6,7 @@
   <title>SwarType — Voice Dictation powered by TinyASR</title>
   <link rel="icon" type="image/jpeg" href="/assets/swartype-logo.jpg">
   <link rel="apple-touch-icon" href="/assets/swartype-logo.jpg">
-  <meta name="description" content="SwarType — Wispr Flow-inspired multilingual speech-to-text, auto-cleanup, tone adaptation, custom dictionary, voice snippets, and meeting notetaker powered by exact unmodified TinyASR WebAssembly.">
+  <meta name="description" content="SwarType — Multilingual speech-to-text, auto-cleanup, tone adaptation, custom dictionary, voice snippets, and meeting notetaker powered by exact unmodified TinyASR WebAssembly.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -35,17 +35,28 @@
       </div>
 
       <div class="topbar-actions">
-        <div class="engine-pill" id="enginePill" data-state="loading" title="TinyASR WebAssembly status">
+        <button type="button" class="engine-pill" id="enginePill" data-state="loading" title="Tap for TinyASR status &amp; diagnostics">
           <span class="status-dot" aria-hidden="true"></span>
-          <span class="engine-text" id="engineStatusText">Loading TinyASR…</span>
-        </div>
-        <button type="button" class="icon-btn" id="openGuideBtn" aria-label="How it works & references" title="How it works & references">?</button>
+          <span class="engine-text" id="engineStatusText">Loading…</span>
+        </button>
+        <button type="button" class="icon-btn" id="openGuideBtn" aria-label="How it works &amp; references" title="How it works &amp; references">?</button>
         <button type="button" class="icon-btn" id="themeBtn" aria-label="Toggle dark mode" aria-pressed="false" title="Toggle theme">◐</button>
       </div>
     </div>
   </header>
 
   <main class="shell">
+    <div id="engineErrorBanner" class="error-banner" hidden role="alert">
+      <div class="error-banner-body">
+        <strong>TinyASR Engine Issue</strong>
+        <span id="engineErrorText">Could not initialize speech engine.</span>
+      </div>
+      <div class="error-banner-actions">
+        <button type="button" class="btn btn-sm btn-primary" id="retryEngineBtn">Retry</button>
+        <button type="button" class="btn btn-sm" id="safeModeBtn">Safe mode (1 thread)</button>
+      </div>
+    </div>
+
     <div id="downloadBar" class="download-bar" hidden>
       <span id="downloadLabel">Downloading model…</span>
       <progress id="downloadProgress" value="0" max="100"></progress>
@@ -325,8 +336,8 @@
             <h2 style="margin:0;font-size:17px">Custom Dictionary</h2>
             <form class="form-grid" id="addDictForm">
               <div class="form-row">
-                <input type="text" class="input" id="dictTermInput" placeholder="Correct spelling (e.g., Wispr Flow)" required style="flex:1">
-                <input type="text" class="input" id="dictAliasInput" placeholder="Often heard as (e.g., whisper flow)" style="flex:1">
+                <input type="text" class="input" id="dictTermInput" placeholder="Correct spelling (e.g., SwarType)" required style="flex:1">
+                <input type="text" class="input" id="dictAliasInput" placeholder="Often heard as (e.g., swar type)" style="flex:1">
               </div>
               <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start">Add word</button>
             </form>
@@ -510,8 +521,8 @@
       <div style="border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:8px">
         <strong style="font-size:13px">Open UI &amp; TinyASR Grounding</strong>
         <div class="ref-row">
-          <strong>Wispr Flow — 21ar/open-ui (2283354566 / 1021040335)</strong>
-          Obsidian pill bubble, warm ivory surfaces, 5-bar waveform identity, onboarding slide flow.
+          <strong>Voice Dictation Reference — 21ar/open-ui (2283354566 / 1021040335)</strong>
+          Obsidian pill bubble, warm ivory surfaces, waveform identity, onboarding slide flow.
         </div>
         <div class="ref-row">
           <strong>Granola — 21ar/open-ui (2070659804 / 1414948642)</strong>

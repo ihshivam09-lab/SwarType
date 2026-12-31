@@ -85,8 +85,20 @@ function updateWordCount() {
 }
 
 function setEngineStatus(text, kind = "ready") {
-  $("engineStatusText").textContent = text;
+  const isNarrow = window.innerWidth <= 720;
+  const compact =
+    kind === "ready"
+      ? "Ready"
+      : kind === "listening"
+        ? "Listening"
+        : kind === "processing"
+          ? "Working…"
+          : kind === "loading"
+            ? "Loading…"
+            : "Error";
+  $("engineStatusText").textContent = isNarrow ? compact : text;
   $("enginePill").setAttribute("data-state", kind);
+  $("enginePill").title = text;
   if (kind === "listening") {
     $("bubbleState").textContent = "Listening…";
   } else if (kind === "processing") {
@@ -98,6 +110,16 @@ function setEngineStatus(text, kind = "ready") {
   } else {
     $("bubbleState").textContent = "Ready";
   }
+}
+
+function showEngineErrorBanner(msg) {
+  const banner = $("engineErrorBanner");
+  if (!msg) {
+    banner.hidden = true;
+    return;
+  }
+  $("engineErrorText").textContent = msg;
+  banner.hidden = false;
 }
 
 function updateBubbleMeta() {
@@ -123,7 +145,9 @@ function setVoiceLevel(level) {
 // ---------- TinyASR exact engine ----------
 const engine = new TinyASREngine({
   onStatus: (msg, kind) => setEngineStatus(msg, kind),
+  onInitError: (errMsg) => showEngineErrorBanner(errMsg),
   onReady: (info) => {
+    showEngineErrorBanner(null);
     populateModelSelects();
     renderLanguages();
     renderDiagnostics(info);
@@ -484,9 +508,9 @@ function renderSamplePills() {
 function populateModelSelects() {
   const sel = $("modelSelect");
   const keep = state.model;
-  sel.innerHTML = `<option value="auto">Auto-detect (tinylid)</option>`;
+  sel.innerHTML = `<option value="auto">Auto-detect</option>`;
   engine.MODELS.forEach((m, i) => {
-    sel.insertAdjacentHTML("beforeend", `<option value="${i}">${esc(m.name)} (${m.mb} MB)</option>`);
+    sel.insertAdjacentHTML("beforeend", `<option value="${i}">${esc(m.name)}</option>`);
   });
   sel.value = keep;
   engine.selectedModel = sel.value;
@@ -1003,6 +1027,12 @@ function setupGuideDialog() {
 
 // ---------- Keyboard Shortcut (Push-to-Talk & Toggle) ----------
 function updateShortcutHint() {
+  const isTouch = window.innerWidth <= 720 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+  if (isTouch) {
+    $("shortcutHint").textContent = "Tap Dictate below (or Start dictation) to speak";
+    $("modeSubLabel").textContent = "Tap to start/stop";
+    return;
+  }
   const k = state.shortcutKey;
   $("shortcutHint").innerHTML =
     state.shortcutMode === "hold"
@@ -1063,6 +1093,24 @@ function syncControlsFromState() {
 
 function bindEvents() {
   $("themeBtn").addEventListener("click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
+  $("enginePill").addEventListener("click", () => {
+    if (engine.initError) {
+      showEngineErrorBanner(engine.initError);
+      toast(engine.initError);
+    } else {
+      switchView("settings");
+      toast($("enginePill").title || "TinyASR engine status");
+    }
+  });
+  $("retryEngineBtn").addEventListener("click", () => {
+    showEngineErrorBanner(null);
+    engine.init({ forceSingleThread: engine.safeMode }).catch((err) => showEngineErrorBanner(err.message));
+  });
+  $("safeModeBtn").addEventListener("click", () => {
+    showEngineErrorBanner(null);
+    toast("Restarting TinyASR in single-thread safe mode…");
+    engine.init({ forceSingleThread: true }).catch((err) => showEngineErrorBanner(err.message));
+  });
   $("headerRecordBtn").addEventListener("click", () => toggleDictation(false));
   $("bubbleMicBtn").addEventListener("click", () => toggleDictation(activeView === "notetaker"));
   $("bubbleCancelBtn").addEventListener("click", () => engine.cancelRecording());
@@ -1407,7 +1455,8 @@ function init() {
 
   engine.init().catch((err) => {
     console.error("TinyASR init failed:", err);
-    setEngineStatus(`TinyASR init failed: ${err.message}`, "error");
+    showEngineErrorBanner(err.message || "Failed to initialize TinyASR.");
+    setEngineStatus("Engine error", "error");
   });
 }
 

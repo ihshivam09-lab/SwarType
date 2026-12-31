@@ -1,6 +1,6 @@
 /* SwarType — Open UI-inspired design system
  * Grounded in 21ar/open-ui references:
- *   - Wispr Flow (2283354566 / 1021040335): deep obsidian pill (#1A1A1A/#232124), warm ivory (#FFFFEC/#FAFAF7), 5-bar waveform mark
+ *   - Voice Dictation Reference (2283354566 / 1021040335): deep obsidian pill (#1A1A1A/#232124), warm ivory (#FFFFEC/#FAFAF7)
  *   - Granola (2070659804 / 1414948642): soft paper cards (#F5F5F0/#EBECE4), editorial serif headings, sage/olive (#6F7F2E/#B4C348)
  *   - Claude (2816441052 / 1337818283): pebble setting rows (#F0EEE9), warm terracotta voice-cadence pulse (#D96F4D)
  *   - Open UI design/style.css: light/dark custom property tokens & clean responsive structure
@@ -360,13 +360,51 @@ a:hover {
   gap: 20px;
 }
 
+/* Engine Error & Retry Banner */
+.error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.error-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.error-banner-body strong {
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
+.error-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* Download Banner */
 .download-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
+  flex-wrap: wrap;
   padding: 12px 16px;
+  margin-bottom: 14px;
   border-radius: var(--radius-sm);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -375,7 +413,7 @@ a:hover {
 }
 
 .download-bar progress {
-  width: 220px;
+  width: min(220px, 100%);
   height: 6px;
   accent-color: var(--accent);
 }
@@ -551,7 +589,8 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 14px;
   padding: 13px 18px;
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--line);
@@ -561,8 +600,15 @@ a:hover {
 .chrome-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.chrome-actions {
+  display: flex;
+  align-items: center;
   min-width: 0;
+  line-height: 1.35;
 }
 
 .app-badge {
@@ -917,8 +963,12 @@ kbd {
   font-weight: 600;
   font-size: 13px;
   color: var(--ink);
-  max-width: 150px;
+  max-width: 175px;
+  min-width: 0;
   text-align: right;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -1459,7 +1509,7 @@ kbd {
   line-height: 1;
 }
 
-/* Draggable Floating Flow Bubble (Wispr Flow + Android Bubble) */
+/* Draggable Floating Flow Bubble (Voice Bubble + Android Bubble) */
 .flow-bubble {
   position: fixed;
   left: 50%;
@@ -1673,7 +1723,7 @@ dialog::backdrop {
   gap: 14px;
 }
 
-/* Carousel slides inside Onboarding dialog (Wispr Flow / Granola inspired) */
+/* Carousel slides inside Onboarding dialog (Voice & Granola inspired) */
 .onboard-slide {
   padding: 24px;
   border-radius: var(--radius-md);
@@ -1717,28 +1767,30 @@ dialog::backdrop {
   margin-bottom: 2px;
 }
 
-/* Toast notification */
+/* Toast notification — centered above the floating bubble so it never covers tabs */
 .toast {
   position: fixed;
-  top: 76px;
-  right: 20px;
+  bottom: 84px;
+  left: 50%;
+  transform: translateX(-50%) translateY(8px);
   z-index: 80;
-  padding: 10px 16px;
+  max-width: min(92vw, 440px);
+  text-align: center;
+  padding: 10px 18px;
   border-radius: var(--radius-pill);
   background: var(--obsidian);
   color: var(--obsidian-ink);
   font-size: 13px;
   font-weight: 500;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-lg);
   pointer-events: none;
   opacity: 0;
-  transform: translateY(-6px);
   transition: opacity 0.18s ease, transform 0.18s ease;
 }
 
 .toast.show {
   opacity: 1;
-  transform: translateY(0);
+  transform: translateX(-50%) translateY(0);
 }
 
 .mono {
@@ -1771,32 +1823,95 @@ dialog::backdrop {
 }
 
 @media (max-width: 720px) {
+  body {
+    padding-bottom: 132px;
+  }
   .topbar-inner {
     flex-wrap: wrap;
     padding: 10px 14px;
-    gap: 10px;
+    gap: 8px;
+  }
+  .brand {
+    font-size: 15px;
+    gap: 8px;
+  }
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+  }
+  .brand-sub {
+    font-size: 10.5px;
   }
   .nav-tabs {
     order: 3;
     width: 100%;
+    mask-image: linear-gradient(to right, black 90%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, black 90%, transparent 100%);
+    padding-right: 18px;
   }
-  .engine-pill .engine-text {
-    display: none;
+  .nav-tab {
+    padding: 6px 12px;
+    font-size: 12.5px;
+  }
+  .engine-pill {
+    padding: 5px 10px;
+    font-size: 11px;
+    max-width: 108px;
+  }
+  .icon-btn {
+    width: 32px;
+    height: 32px;
   }
   .shell {
-    padding: 16px 14px 40px;
+    padding: 14px 14px 24px;
+  }
+  .app-switcher {
+    mask-image: linear-gradient(to right, black 90%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, black 90%, transparent 100%);
+    padding-right: 18px;
+  }
+  .app-chip {
+    padding: 7px 12px;
+    font-size: 12.5px;
+  }
+  .composer-chrome {
+    padding: 11px 14px;
+  }
+  .composer-chrome .chrome-actions {
+    width: 100%;
+  }
+  .composer-footer {
+    padding: 10px 14px;
+    font-size: 12px;
+  }
+  .editor-textarea {
+    min-height: 190px;
+    padding: 16px;
+    font-size: 15.5px;
   }
   .segment-row {
     grid-template-columns: 1fr;
     gap: 4px;
   }
   .flow-bubble {
-    bottom: 14px;
-    max-width: calc(100vw - 24px);
-    gap: 7px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    max-width: calc(100vw - 20px);
+    padding: 7px 9px 7px 12px;
+    gap: 8px;
+  }
+  .bubble-grip {
+    display: none;
   }
   .bubble-meta {
-    min-width: 58px;
+    min-width: 68px;
+  }
+  .bubble-btn.mic {
+    padding: 0 14px;
+    height: 34px;
+  }
+  .toast {
+    bottom: 74px;
+    font-size: 12.5px;
   }
 }
 

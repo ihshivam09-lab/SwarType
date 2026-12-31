@@ -15,13 +15,13 @@ const DEFAULT_STATE = {
   autoCopy: true,
   whisperMode: false,
   whisperGain: 2.4,
-  rawMic: true,
+  rawMic: !/Android|iPhone|iPad|iPod|Mobile/i.test(typeof navigator !== "undefined" ? navigator.userAgent || "" : ""),
   llmProvider: "none", // "none" | "gemini" | "openai"
   llmApiKey: "",
   bubbleVisible: true,
   onboardingSeen: false,
   dictionary: [
-    { id: "d1", term: "Wispr Flow", alias: "whisper flow", enabled: true },
+    { id: "d1", term: "SwarType", alias: "swar type", enabled: true },
     { id: "d2", term: "tinyasr", alias: "tiny asr", enabled: true },
     { id: "d3", term: "tinylid", alias: "tiny lid", enabled: true },
     { id: "d4", term: "Silero VAD", alias: "silero vad", enabled: true },
@@ -64,8 +64,8 @@ const DEFAULT_STATE = {
       ts: Date.now() - 1000 * 60 * 35,
       appId: "gmail",
       lang: "en",
-      raw: "um hi team let's meet Tuesday—actually, make that Wednesday at 3 PM to review the whisper flow release",
-      cleaned: "Hi team let's meet Wednesday at 3 PM to review the Wispr Flow release.",
+      raw: "um hi team let's meet Tuesday—actually, make that Wednesday at 3 PM to review the swar type release",
+      cleaned: "Hi team let's meet Wednesday at 3 PM to review the SwarType release.",
       fillersRemoved: 1,
       corrections: 1,
       dictionaryHits: 1,
@@ -130,19 +130,41 @@ const DEFAULT_STATE = {
   ],
 };
 
+function sanitizeLegacyBrandText(str) {
+  if (typeof str !== "string") return str;
+  return str
+    .replace(/wispr\s*flow/gi, "SwarType")
+    .replace(/whisper\s*flow/gi, "swar type")
+    .replace(/flowscribe/gi, "SwarType");
+}
+
+function migrateState(state) {
+  state.dictionary = (state.dictionary || []).map((d) => ({
+    ...d,
+    term: sanitizeLegacyBrandText(d.term),
+    alias: sanitizeLegacyBrandText(d.alias),
+  }));
+  state.history = (state.history || []).map((h) => ({
+    ...h,
+    raw: sanitizeLegacyBrandText(h.raw),
+    cleaned: sanitizeLegacyBrandText(h.cleaned),
+  }));
+  return state;
+}
+
 export function loadState() {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return structuredClone(DEFAULT_STATE);
     const parsed = JSON.parse(raw);
-    return {
+    return migrateState({
       ...structuredClone(DEFAULT_STATE),
       ...parsed,
       dictionary: Array.isArray(parsed.dictionary) ? parsed.dictionary : structuredClone(DEFAULT_STATE.dictionary),
       snippets: Array.isArray(parsed.snippets) ? parsed.snippets : structuredClone(DEFAULT_STATE.snippets),
       history: Array.isArray(parsed.history) ? parsed.history : structuredClone(DEFAULT_STATE.history),
       notes: Array.isArray(parsed.notes) ? parsed.notes : structuredClone(DEFAULT_STATE.notes),
-    };
+    });
   } catch {
     return structuredClone(DEFAULT_STATE);
   }

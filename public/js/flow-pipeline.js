@@ -363,7 +363,7 @@ export async function refineWithLLM(rawText, { provider, apiKey, appId, language
   const appMeta = TARGET_APPS.find((a) => a.id === appId) || TARGET_APPS[0];
   const terms = dictionary.filter((d) => d.enabled).map((d) => d.term).join(", ");
   const systemPrompt = [
-    `You are a precision speech-to-text cleanup assistant like Wispr Flow.`,
+    `You are a precision speech-to-text cleanup assistant for SwarType.`,
     `Target app: ${appMeta.name} (Tone: ${appMeta.tone}).`,
     `Language context: ${language || "auto (preserve the spoken language and code-switching)"}.`,
     terms ? `Custom dictionary spellings to preserve: ${terms}.` : "",
@@ -503,7 +503,7 @@ export const SAMPLE_UTTERANCES = [
     label: "Self-correction (Email)",
     appId: "gmail",
     lang: "en",
-    raw: "um hi team so uh let's meet Tuesday—actually, make that Wednesday at 3 PM to review the whisper flow integration and send the deck to Rahul, sorry, Priya before the call period",
+    raw: "um hi team so uh let's meet Tuesday—actually, make that Wednesday at 3 PM to review the swar type integration and send the deck to Rahul, sorry, Priya before the call period",
   },
   {
     label: "Casual Hinglish (WhatsApp)",

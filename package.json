@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "prepare:tinyasr": "node extract-tinyasr.mjs",
+    "build": "node extract-tinyasr.mjs && node scripts/build-static.mjs",
     "download-models": "node scripts/download-models.mjs",
     "start": "node extract-tinyasr.mjs && node server.mjs",
     "dev": "node extract-tinyasr.mjs && node server.mjs"

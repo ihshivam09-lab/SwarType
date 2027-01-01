@@ -1,0 +1,168 @@
+name: Publish Signed Android Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing Git tag to publish the signed APK release on"
+        required: true
+        default: "v2.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    name: Build, Sign & Publish Swar Type APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "asset=Swar-Type-${TAG}.apk" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $TAG"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK (API 35)
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Decode release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/swartype-release.jks"
+          chmod 600 "$RUNNER_TEMP/swartype-release.jks"
+
+      - name: Build signed release APK
+        working-directory: android
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/swartype-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK signature and compute SHA-256
+        id: apk
+        env:
+          ASSET_NAME: ${{ steps.meta.outputs.asset }}
+        run: |
+          mkdir -p release-out
+          cp android/app/build/outputs/apk/release/app-release.apk "release-out/${ASSET_NAME}"
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose --print-certs "release-out/${ASSET_NAME}"
+          SHA256=$(sha256sum "release-out/${ASSET_NAME}" | awk '{print $1}')
+          SIZE=$(du -h "release-out/${ASSET_NAME}" | awk '{print $1}')
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+          ls -lh "release-out/${ASSET_NAME}"
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/swartype-release.jks"
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Swar-Type-Signed-Release-APK
+          path: release-out/${{ steps.meta.outputs.asset }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          ASSET_NAME: ${{ steps.meta.outputs.asset }}
+          APK_SHA256: ${{ steps.apk.outputs.sha256 }}
+          APK_SIZE: ${{ steps.apk.outputs.size }}
+        run: |
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## Swar Type ${RELEASE_TAG} — Signed Android APK
+
+          Official signed Android release build of **Swar Type** (\`com.swartype.app\`, Android API 35).
+
+          ### Highlights
+          - Soft **Sky-Blue & Pure White** UI redesign with friendly 3D voice mascot and 3-step onboarding
+          - Updated **Swar Type** app icon (adaptive + legacy mipmap icons) and sky-blue splash screen
+          - System-wide **Floating Mic Bubble** (\`SYSTEM_ALERT_WINDOW\`) and **Auto-Paste** (\`AccessibilityService\`) with 2-toggle setup in Settings
+          - Native APK model loader configured to stream speech models over HTTPS
+          - Companion web app live at [swartype.vercel.app](https://swartype.vercel.app/)
+
+          ### File Verification
+          - **Asset:** \`${ASSET_NAME}\` (${APK_SIZE})
+          - **Signature:** APK Signature Scheme v1 + v2 (\`CN=Swar Type, O=SwarType, C=IN\`)
+          - **SHA-256:** \`${APK_SHA256}\`
+
+          ### Install on Android
+          1. Download \`${ASSET_NAME}\` below.
+          2. Open the downloaded file and allow installing from your browser/files app if prompted.
+          3. Launch **Swar Type**, grant Microphone access, and optionally enable the **Floating Bubble** and **Auto-Paste** toggles in **Settings**.
+          EOF
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "release-out/${ASSET_NAME}" --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "Swar Type ${RELEASE_TAG} — Signed Android APK" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          else
+            gh release create "$RELEASE_TAG" "release-out/${ASSET_NAME}" \
+              --verify-tag \
+              --title "Swar Type ${RELEASE_TAG} — Signed Android APK" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi

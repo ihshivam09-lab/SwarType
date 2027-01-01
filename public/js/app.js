@@ -1,969 +1,1465 @@
 import { VoiceEngine } from "./voice-engine.js";
-import { formatText, SAMPLE_NOTES } from "./cleanup.js";
 import {
-  STARTER_PACK_FILES,
-  listCachedModels,
-  getCacheSizeBytes,
-  getStarterPackStatus,
-  downloadPackBatch,
-  fetchAndCacheModel,
-  clearAllCachedModels,
-  deleteCachedModel,
-} from "./model-cache.js";
-import {
-  loadState,
-  saveState,
-  addUsageSeconds,
-  getQuotaStatus,
-  FREE_HISTORY_LIMIT,
-  uid,
-} from "./store.js";
-import { PLANS, startProCheckout, restorePurchases } from "./billing.js";
+  TARGET_APPS,
+  SAMPLE_UTTERANCES,
+  processTranscriptLocal,
+  refineWithLLM,
+  summarizeMeetingLocal,
+  detectDictionarySuggestion,
+} from "./flow-pipeline.js";
+import { loadState, saveState, uid } from "./store.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 const state = loadState();
-let spokenRaw = "";
-let recStartMs = 0;
-let editingId = null;
-let holdingPointerId = null;
-let holdStartY = 0;
-let holdCanceled = false;
-let currentLevel = 0;
-let smoothLevel = 0;
-let ringRaf = null;
-let cachedSet = new Set();
-let downloadingStarter = false;
-let lastMsg = "";
+let activeView = "dictate";
+let activeNoteId = state.notes[0]?.id || null;
+let activeSpeaker = state.notes[0]?.speakers?.[0] || "You";
+let noteRecordingActive = false;
+let noteStartTs = 0;
+let lastAudioUrl = null;
+let lastCommittedRange = null; // { start, end, text } for learn-word diff suggestion
+let lastPipelineResult = null;
+let lastWavBlob = null;
+let pendingLearn = null;
+let langFilterGroup = "all";
+let onboardStep = 0;
+let shortcutHeld = false;
 
-// --- Top-layer exit fallback ---
-let canDisplayTransition;
-function supportsDisplayTransition() {
-  if (canDisplayTransition !== undefined) return canDisplayTransition;
-  if (!window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) return false;
-  const p = document.createElement("div");
-  p.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
-  document.body.appendChild(p);
-  getComputedStyle(p).display;
-  p.style.display = "none";
-  canDisplayTransition = getComputedStyle(p).display === "block";
-  p.remove();
-  return canDisplayTransition;
+const INDIC_FILES = new Set(["hi-mr-ur.tzf", "gu-bn-pa-si-or-as.tzf", "ta-te-kn-ml.tzf", "bn.tzf"]);
+const EUROPE_FILES = new Set([
+  "en-ru-uk.tzf", "en-es-it-pt.tzf", "fr-de.tzf", "pl-cs-sk.tzf", "bg-sr-hr-bs-sl-mk.tzf",
+  "nl-sv-no-da-is-af.tzf", "hu-fi-et.tzf", "ro-sq.tzf", "el.tzf", "lt-lv.tzf", "be.tzf",
+]);
+
+const ONBOARD_SLIDES = [
+  {
+    title: "1. Place your cursor & trigger Flow",
+    body: "Pick any target app surface (Gmail, WhatsApp, Notion, Google Docs, VS Code, or ChatGPT). Hold your shortcut key (default Alt) to speak, release to insert—or switch to Hands-Free mode with the floating Flow Bubble.",
+  },
+  {
+    title: "2. Speak naturally in 75+ languages",
+    body: "SwarType runs locally on your device and automatically detects Hindi, English, Hinglish, Marathi, Tamil, Spanish, Arabic, Japanese, and 60+ more languages with zero audio leaving your device.",
+  },
+  {
+    title: "3. Auto-cleanup, tone & snippets",
+    body: "Filler words ('um', 'uh', 'matlab', 'arre') vanish, mid-sentence self-corrections resolve ('Tuesday—actually, make that Wednesday' → 'Wednesday'), custom dictionary terms apply, and voice snippets expand instantly.",
+  },
+  {
+    title: "4. Bot-free Flow Notetaker",
+    body: "Record meetings directly in the Notetaker tab with speaker chips, clickable timestamps, local extractive summaries & action items (or optional BYO Gemini/OpenAI key in Settings).",
+  },
+];
+
+let toastTimer = null;
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
 }
 
-async function closeModal(dialog) {
-  if (!dialog?.open) return;
-  if (!(window.CSS?.supports?.("overlay", "auto") && supportsDisplayTransition())) {
-    dialog.setAttribute("data-closing", "");
-    const anims = dialog.getAnimations({ subtree: true });
-    if (anims.length) {
-      await Promise.race([Promise.allSettled(anims.map((a) => a.finished)), new Promise((r) => setTimeout(r, 350))]);
-    }
-    if (!dialog.hasAttribute("data-closing")) return;
-    dialog.removeAttribute("data-closing");
-  }
-  dialog.close();
-}
-
-function wireLightDismiss(dialog) {
-  dialog.addEventListener("cancel", (e) => {
-    if (e.cancelable) {
-      e.preventDefault();
-      closeModal(dialog);
-    }
-  });
-  if (!("closedBy" in HTMLDialogElement.prototype)) {
-    let downOutside = false;
-    const outside = (e) => {
-      const r = dialog.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
-    dialog.addEventListener("pointerdown", (e) => (downOutside = outside(e)));
-    dialog.addEventListener("pointerup", (e) => {
-      if (downOutside && outside(e)) closeModal(dialog);
-    });
-  }
-}
-
-// --- Toast & Clipboard ---
-function announce(text) {
-  if (typeof document.ariaNotify === "function") {
-    try { document.ariaNotify(text); return; } catch {}
-  }
-  const el = $("liveAnnounce");
-  const msg = text === lastMsg ? `${text}\u00A0` : text;
-  lastMsg = text;
-  el.textContent = "";
-  requestAnimationFrame(() => (el.textContent = msg));
-}
-
-function showToast(text, ms = 2200) {
-  if (document.querySelector("dialog[open]")) {
-    announce(text);
-    return;
-  }
-  const region = $("toastRegion");
-  region.querySelectorAll(".toast-item").forEach((n) => n.remove());
-  const el = document.createElement("div");
-  el.className = "toast-item";
-  el.setAttribute("popover", "manual");
-
-  const span = document.createElement("span");
-  span.textContent = text;
-  const close = document.createElement("button");
-  close.type = "button";
-  close.className = "toast-close";
-  close.setAttribute("aria-label", "Close");
-  close.textContent = "×";
-  el.append(span, close);
-  region.appendChild(el);
-
-  const dismiss = () => {
-    clearTimeout(t);
-    try { el.hidePopover?.(); } catch {}
-    setTimeout(() => el.remove(), 220);
-  };
-  close.addEventListener("click", dismiss);
-  let t = setTimeout(dismiss, ms);
-  el.addEventListener("focusin", () => clearTimeout(t));
-  el.addEventListener("focusout", () => (t = setTimeout(dismiss, 1400)));
-  try { el.showPopover?.(); } catch { el.classList.add(":popover-open"); }
-  announce(text);
-}
-
-function legacyCopy(text) {
-  const prev = document.activeElement;
-  const ta = Object.assign(document.createElement("textarea"), { value: text });
-  ta.setAttribute("readonly", "");
-  ta.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
-  document.body.append(ta);
-  ta.select();
-  try { return document.execCommand("copy"); }
-  finally { ta.remove(); prev?.focus?.({ preventScroll: true }); }
-}
-
-async function copyText(text) {
-  if (!text) return false;
-  try { await navigator.clipboard.writeText(text); return true; }
-  catch { return legacyCopy(text); }
-}
-
-// --- Sliding Segmented Thumbs ---
-function moveThumb(group) {
-  if (!group) return;
-  const thumb = group.querySelector(".seg-thumb");
-  const active = group.querySelector('.seg-btn[aria-pressed="true"]');
-  if (!thumb || !active) return;
-  thumb.style.width = `${active.offsetWidth}px`;
-  thumb.style.transform = `translateX(${active.offsetLeft - 3}px)`;
-}
-
-function syncThumbs() {
-  moveThumb($("langSegmented"));
-  moveThumb($("textModeSegmented"));
-}
-
-// --- Theme ---
 function applyTheme(theme) {
-  state.theme = theme === "dark" ? "dark" : "light";
-  const dark = state.theme === "dark";
-  document.documentElement.setAttribute("data-theme", state.theme);
-  const btn = $("themeToggleBtn");
-  btn.setAttribute("aria-pressed", String(dark));
-  btn.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
+  state.theme = theme;
+  document.documentElement.setAttribute("data-theme", theme);
+  const btn = $("themeBtn");
+  btn.setAttribute("aria-pressed", String(theme === "dark"));
+  btn.textContent = theme === "dark" ? "☀" : "◐";
   saveState(state);
 }
 
-// --- Formatting ---
-function formatWhen(ts) {
-  const mins = Math.round((Date.now() - ts) / 60000);
-  if (mins < 1) return "Just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.round(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+function formatTime(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
 }
 
-function formatMb(bytes) {
-  return `${(bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1)} MB`;
+function updateWordCount() {
+  const text = $("editorTextarea").value.trim();
+  const wc = text ? text.split(/\s+/).length : 0;
+  $("wordCountLabel").textContent = `${wc} word${wc === 1 ? "" : "s"}`;
 }
 
-// --- Live Soundwave Ring ---
-function startRing() {
-  if (ringRaf) return;
-  const ring = $("soundwaveRing");
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const step = (t) => {
-    const idlePulse = reduced ? 0 : (Math.sin(t / 320) * 0.5 + 0.5) * 0.14;
-    smoothLevel += (Math.min(1, currentLevel + idlePulse) - smoothLevel) * 0.28;
-    const scale = 1 + smoothLevel * 0.22;
-    ring.style.opacity = String(0.35 + smoothLevel * 0.55);
-    ring.style.transform = `scale(${scale.toFixed(3)})`;
-    ringRaf = requestAnimationFrame(step);
-  };
-  ringRaf = requestAnimationFrame(step);
-}
-
-function stopRing() {
-  if (ringRaf) {
-    cancelAnimationFrame(ringRaf);
-    ringRaf = null;
+function setEngineStatus(text, kind = "ready") {
+  const isNarrow = window.innerWidth <= 720;
+  const compact =
+    kind === "ready"
+      ? "Ready"
+      : kind === "listening"
+        ? "Listening"
+        : kind === "processing"
+          ? "Working…"
+          : kind === "loading"
+            ? "Loading…"
+            : "Error";
+  $("engineStatusText").textContent = isNarrow ? compact : text;
+  $("enginePill").setAttribute("data-state", kind);
+  $("enginePill").title = text;
+  if (kind === "listening") {
+    $("bubbleState").textContent = "Listening…";
+  } else if (kind === "processing") {
+    $("bubbleState").textContent = "Processing…";
+  } else if (kind === "loading") {
+    $("bubbleState").textContent = "Loading…";
+  } else if (kind === "error") {
+    $("bubbleState").textContent = "Error";
+  } else {
+    $("bubbleState").textContent = "Ready";
   }
-  smoothLevel = 0;
-  currentLevel = 0;
-  const ring = $("soundwaveRing");
-  ring.style.opacity = "0";
-  ring.style.transform = "scale(1)";
 }
 
-// --- Speech Engine ---
+function showEngineErrorBanner(msg) {
+  const banner = $("engineErrorBanner");
+  if (!msg) {
+    banner.hidden = true;
+    return;
+  }
+  $("engineErrorText").textContent = msg;
+  banner.hidden = false;
+}
+
+function updateBubbleMeta() {
+  const app = TARGET_APPS.find((a) => a.id === state.targetApp) || TARGET_APPS[0];
+  const langTag =
+    engine.selectedModel === "auto"
+      ? (engine.currentLang || "AUTO").toUpperCase()
+      : (engine.selectedLang || "EN").toUpperCase();
+  const whisperTag = state.whisperMode ? " · WHISPER" : "";
+  $("bubbleLang").textContent = `${langTag} · ${app.name.split(" ")[0].toUpperCase()}${whisperTag}`;
+}
+
+function setVoiceLevel(level) {
+  document.documentElement.style.setProperty("--voice-level", level.toFixed(3));
+  const bars = $("bubbleWave").querySelectorAll("i");
+  const weights = [0.55, 0.95, 1.0, 0.85, 0.5];
+  bars.forEach((bar, i) => {
+    const h = 6 + Math.round(level * 16 * weights[i] * (0.85 + Math.sin(Date.now() / 90 + i) * 0.15));
+    bar.style.height = `${Math.max(5, Math.min(22, h))}px`;
+  });
+}
+
+// ---------- On-device voice engine ----------
 const engine = new VoiceEngine({
-  onStatus: (label, kind) => setMicState(kind, label),
-  onReady: () => {
-    $("errorBanner").hidden = true;
-    setMicState("ready");
-    refreshOfflineUI();
+  onStatus: (msg, kind) => setEngineStatus(msg, kind),
+  onInitError: (errMsg) => showEngineErrorBanner(errMsg),
+  onReady: (info) => {
+    showEngineErrorBanner(null);
+    populateModelSelects();
+    renderLanguages();
+    renderDiagnostics(info);
+    updateBubbleMeta();
   },
-  onInitError: (msg) => {
-    if (!msg) {
-      $("errorBanner").hidden = true;
+  onDownload: (dl) => {
+    const bar = $("downloadBar");
+    if (!dl) {
+      bar.hidden = true;
       return;
     }
-    $("errorText").textContent = "Couldn't start voice right now.";
-    $("errorBanner").hidden = false;
-    setMicState("error", "Try again");
-  },
-  onDownload: (info) => {
-    const bar = $("liveDownloadBar");
-    if (!info) { bar.hidden = true; return; }
     bar.hidden = false;
-    const pct = info.total ? Math.min(100, Math.round((info.loaded / info.total) * 100)) : 0;
-    $("liveDownloadLabel").textContent = info.stage === "loading" ? `Opening ${info.name}…` : `Downloading ${info.name} · ${pct}%`;
-    $("liveDownloadProgress").value = pct;
+    const pct = dl.total ? Math.round((dl.loaded / dl.total) * 100) : 0;
+    $("downloadLabel").textContent =
+      dl.stage === "initializing"
+        ? `Initializing ${dl.name}…`
+        : `Downloading ${dl.name} (${(dl.loaded / 1e6).toFixed(1)} / ${(dl.total / 1e6).toFixed(1)} MB)`;
+    $("downloadProgress").value = pct;
   },
-  onModelLoaded: () => refreshOfflineUI(),
-  onAudioLevel: (lvl) => { currentLevel = lvl; },
-  onTranscript: ({ frozenText, openText, tailText }) => {
-    const settled = frozenText.trim();
-    const live = [openText, tailText].filter(Boolean).join(" ").trim();
-    $("liveFinal").textContent = settled;
-    $("liveSpace").textContent = settled && live ? " " : "";
-    $("liveSpeaking").textContent = live;
-    $("liveFlow").setAttribute("data-empty", String(!settled && !live));
+  onModelLoaded: (file, ms) => {
+    toast(`Loaded ${file} (${(ms / 1000).toFixed(1)}s)`);
+    renderLanguages();
+    renderDiagnostics();
   },
-  onRecordingState: (active) => {
-    $("notepadCard").setAttribute("data-listening", String(active));
-    $("noteInput").hidden = active;
-    $("liveFlow").hidden = !active;
-    $("copyBtn").hidden = active;
-    $("cancelBtn").hidden = !active;
-    $("micPill").setAttribute("aria-pressed", String(active));
-    $("micPill").setAttribute("aria-label", active ? "Stop listening" : "Tap mic to speak");
-    $("swipeHint").hidden = !(active && state.micMode === "hold");
-    if (active) {
-      $("liveFinal").textContent = "";
-      $("liveSpace").textContent = "";
-      $("liveSpeaking").textContent = "";
-      $("liveFlow").setAttribute("data-empty", "true");
-      recStartMs = Date.now();
-      setMicState("listening", "Listening...");
-      startRing();
-    } else {
-      stopRing();
+  onAudioLevel: (lvl) => setVoiceLevel(lvl),
+  onRecordingState: (isRec) => {
+    $("composerCard").classList.toggle("is-listening", isRec);
+    $("flowBubble").classList.toggle("is-listening", isRec);
+    $("liveStrip").hidden = !isRec;
+    $("bubbleCancelBtn").hidden = !isRec;
+    $("bubbleMicBtn").textContent = isRec ? "Stop" : "Dictate";
+    $("headerRecordBtn").textContent = isRec ? "Stop dictation" : "Start dictation";
+    $("headerRecordBtn").classList.toggle("btn-accent", isRec);
+    $("headerRecordBtn").classList.toggle("btn-primary", !isRec);
+    if (noteRecordingActive || isRec) {
+      $("noteRecordBtn").textContent = noteRecordingActive ? "Stop recording" : "Start recording";
+      $("noteRecordBtn").classList.toggle("btn-danger", noteRecordingActive);
+    }
+    if (!isRec) {
+      $("liveOpen").textContent = "";
+      $("liveTail").textContent = "";
+      setVoiceLevel(0);
     }
   },
-  onStopped: async ({ text, lang }) => {
-    $("liveFlow").hidden = true;
-    $("noteInput").hidden = false;
-    $("copyBtn").hidden = false;
-    $("cancelBtn").hidden = true;
-    const secs = recStartMs ? Math.max(1, (Date.now() - recStartMs) / 1000) : 0;
-    recStartMs = 0;
+  onTranscriptUpdate: ({ openText, tailText }) => {
+    $("liveOpen").textContent = openText;
+    $("liveTail").textContent = tailText;
+  },
+  onLidUpdate: (r, sec, minP) => {
+    $("lidCard").hidden = false;
+    $("lidBars").innerHTML = r.top
+      .map(
+        (t) => `<div class="lid-row">
+          <span>${esc(engine.langName(t.lang).split(" ")[0])}</span>
+          <div class="lid-bar-bg"><div class="lid-bar-fill" style="width:${Math.round(t.p * 100)}%"></div></div>
+          <span>${Math.round(t.p * 100)}%</span>
+        </div>`
+      )
+      .join("");
+    $("lidSummary").textContent = `${sec.toFixed(1)}s speech · ${r.sure ? `Confirmed ${engine.langName(r.lang)}` : `Needs ${Math.round(minP * 100)}% confidence`}`;
+    updateBubbleMeta();
+  },
+  onLanguageSwitch: (lang, p, sure) => {
+    toast(`${sure ? "Detected" : "Switched to"} ${engine.langName(lang)} (${Math.round(p * 100)}%)`);
+    updateBubbleMeta();
+  },
+  onStopped: async ({ text, words, audioBlob, lang }) => {
+    lastWavBlob = audioBlob;
+    $("saveWavBtn").hidden = !audioBlob;
+    if (audioBlob) {
+      showAudioPlayback(URL.createObjectURL(audioBlob), words);
+    }
+
+    if (noteRecordingActive) {
+      noteRecordingActive = false;
+      $("noteRecordBtn").textContent = "Start recording";
+      $("noteRecordBtn").classList.remove("btn-danger");
+      if (text && text.trim()) {
+        await commitMeetingSegment(text, lang);
+      }
+      setEngineStatus("Ready · Note saved", "ready");
+      return;
+    }
 
     if (text && text.trim()) {
-      addUsageSeconds(state, secs);
-      renderProUI();
-      await commitText(text, {
-        lang: state.langMode === "hinglish" ? "hinglish" : lang || state.langMode,
-        durationSec: Math.round(secs),
-        save: true,
-      });
+      await commitDictation(text, lang, state.targetApp, false);
+    } else {
+      setEngineStatus("Ready · No speech detected", "ready");
     }
-    setMicState("ready");
   },
-  onError: () => showToast("Something went wrong. Try again."),
+  onFileProgress: (done, lang) => {
+    setEngineStatus(`Transcribing ${lang ? engine.langName(lang) : ""}… ${Math.round(done * 100)}%`, "processing");
+  },
+  onFileDone: async ({ rtf, lang, text, words }) => {
+    $("fileRtfLabel").textContent = `${engine.langName(lang)} · ${(1 / Math.max(rtf, 0.001)).toFixed(1)}× faster than real time`;
+    if (lastAudioUrl) showAudioPlayback(lastAudioUrl, words);
+    if (text && text.trim()) {
+      await commitDictation(text, lang, state.targetApp, false);
+    }
+    setEngineStatus(`Done · ${engine.langName(lang)}`, "ready");
+    toast("File transcription complete");
+  },
+  onError: (err) => {
+    toast(err);
+    setEngineStatus("Ready (check alert)", "error");
+    noteRecordingActive = false;
+  },
 });
 
-function setMicState(kind, customText) {
-  const pill = $("micPill");
-  pill.setAttribute("data-state", kind);
-  if (kind === "listening") {
-    $("micLabel").textContent = customText || "Listening...";
-  } else if (kind === "processing") {
-    $("micLabel").textContent = "Finishing...";
-  } else if (kind === "loading") {
-    $("micLabel").textContent = "Getting ready…";
-  } else if (kind === "error") {
-    $("micLabel").textContent = "Try again";
-  } else if (kind === "cancel-zone") {
-    $("micLabel").textContent = "Release to cancel";
-  } else {
-    $("micLabel").textContent = state.micMode === "hold" ? "Hold to speak" : "Tap mic to speak";
-  }
-}
-
-// --- Commit & Simple Raw / Clean Toggle ---
-async function commitText(rawText, { lang = state.langMode, durationSec = 0, save = true } = {}) {
-  spokenRaw = rawText.trim();
-  const res = formatText(spokenRaw, { mode: state.textMode, dictionary: state.dictionary });
-  $("noteInput").value = res.text;
-  updateMeta();
-
-  if (save && res.text) {
-    state.history.unshift({
-      id: uid("n"),
-      ts: Date.now(),
-      mode: state.textMode,
-      lang: lang || "en",
-      durationSec,
-      raw: spokenRaw,
-      text: res.text,
-    });
-    if (!state.proActive && state.history.length > FREE_HISTORY_LIMIT) {
-      state.history = state.history.slice(0, FREE_HISTORY_LIMIT);
-    }
-    saveState(state);
-    renderHistory();
-  }
-
-  if (state.autoCopy && res.text) {
-    if (await copyText(res.text)) showToast("Copied!");
-  }
-}
-
-function updateMeta() {
-  const val = $("noteInput").value.trim();
-  const count = val ? val.split(/\s+/).length : 0;
-  $("wordCount").textContent = `${count} word${count === 1 ? "" : "s"}`;
-  $("clearBtn").disabled = !val;
-  $("sampleBar").hidden = Boolean(val);
-}
-
-function reapplyMode() {
-  const src = spokenRaw || $("noteInput").value.trim();
-  if (!src) return;
-  spokenRaw = src;
-  const res = formatText(src, { mode: state.textMode, dictionary: state.dictionary });
-  $("noteInput").value = res.text;
-  updateMeta();
-}
-
-// --- Speak Controls ---
-async function startSpeaking() {
-  if (getQuotaStatus(state).isLimitReached) {
-    renderProUI();
-    $("proDialog").showModal();
-    showToast("Daily free minutes used up");
+function showAudioPlayback(url, words = []) {
+  $("audioPlayerWrap").hidden = false;
+  const pl = $("audioPlayer");
+  pl.src = url;
+  const stream = $("wordStream");
+  if (!words.length) {
+    stream.textContent = "No word timestamps available.";
     return;
   }
-  if (!engine.ready) {
-    if (engine.initError) engine.init({ forceSingleThread: true });
-    else showToast("Getting ready…");
-    return;
-  }
-  try {
-    await engine.startRecording({ langMode: state.langMode, modelIndex: state.modelIndex });
-  } catch {
-    showToast("Please allow mic access");
-    setMicState("ready");
-  }
-}
-
-function cancelSpeaking() {
-  engine.cancelRecording();
-  $("liveFlow").hidden = true;
-  $("noteInput").hidden = false;
-  $("copyBtn").hidden = false;
-  $("cancelBtn").hidden = true;
-  showToast("Cancelled");
-}
-
-function syncLangUI() {
-  const presets = ["auto", "hi", "en", "hinglish"];
-  const custom = !presets.includes(state.langMode);
-  document.querySelectorAll("#langSegmented .seg-btn").forEach((b) => {
-    b.setAttribute("aria-pressed", String(b.dataset.lang === state.langMode));
-  });
-  const more = $("moreLangBtn");
-  more.toggleAttribute("data-custom", custom);
-  $("moreLangLabel").textContent = custom ? state.langMode.split("-")[0].toUpperCase() : "+";
-  moveThumb($("langSegmented"));
-}
-
-function syncTextModeUI() {
-  document.querySelectorAll("#textModeSegmented .seg-btn").forEach((b) => {
-    b.setAttribute("aria-pressed", String(b.dataset.mode === state.textMode));
-  });
-  moveThumb($("textModeSegmented"));
-}
-
-// --- Pro & Daily Free Minutes ---
-function renderProUI() {
-  const q = getQuotaStatus(state);
-  const cur = state.planCurrency || "INR";
-  const plan = PLANS[cur] || PLANS.INR;
-
-  $("proOpenBtn").toggleAttribute("data-pro", state.proActive);
-  $("usageLabel").textContent = state.proActive ? "Unlimited (Pro)" : `${q.usedMin.toFixed(1)} / ${q.limitMin} min`;
-  $("usageProgress").value = state.proActive ? 0 : Math.min(q.limitMin, q.usedMin);
-
-  document.querySelectorAll("#currencyToggle .seg-btn").forEach((b) => {
-    b.setAttribute("aria-pressed", String(b.dataset.currency === cur));
-  });
-  $("freePriceLabel").textContent = `${plan.symbol}0`;
-  $("proPriceLabel").innerHTML = `${plan.symbol}${plan.monthly}<small>/mo</small>`;
-
-  $("dictProTag").textContent = state.proActive ? "ON" : "PRO";
-  $("previewProBtn").textContent = state.proActive ? "Back to Free" : "Preview Pro";
-  $("upgradeProBtn").textContent = state.proActive ? "Pro is active" : "Upgrade to Pro";
-  $("upgradeProBtn").disabled = state.proActive;
-}
-
-// --- Offline Downloads ---
-async function refreshOfflineUI() {
-  const [starter, list, bytes] = await Promise.all([
-    getStarterPackStatus(),
-    listCachedModels(),
-    getCacheSizeBytes(),
-  ]);
-  cachedSet = new Set(list);
-  $("offlineStatusDot").hidden = !starter.cached;
-  $("cacheSizeLabel").textContent = `${formatMb(bytes)} saved`;
-  $("offlineCard").hidden = starter.cached || state.offlineBannerDismissed;
-
-  const btn = $("proDownloadStarterBtn");
-  btn.textContent = starter.cached ? "Downloaded" : "Download Hindi & English";
-  btn.disabled = starter.cached;
-  if ($("langDialog").open) renderLangPacks();
-}
-
-async function runStarterDownload() {
-  if (downloadingStarter) return;
-  downloadingStarter = true;
-  $("offlineProgressWrap").hidden = false;
-  $("modalProgressWrap").hidden = false;
-  $("downloadOfflineBtn").disabled = true;
-  $("proDownloadStarterBtn").disabled = true;
-  $("offlineCardTitle").textContent = "Downloading…";
-
-  try {
-    await engine.loadRuntimeManifest();
-    await downloadPackBatch(STARTER_PACK_FILES, engine.getModelSizeMap(), {
-      onProgress: ({ percent, loaded, total }) => {
-        $("offlineProgressBar").value = percent;
-        $("offlineProgressLabel").textContent = `${percent}%`;
-        $("modalProgressBar").value = percent;
-        $("modalProgressLabel").textContent = `${percent}%`;
-        $("offlineCardSub").textContent = `${formatMb(loaded)} / ${formatMb(total)}`;
-      },
-    });
-    showToast("Ready for offline use");
-    await refreshOfflineUI();
-    if (!engine.ready && !engine.initializing) engine.init();
-  } catch {
-    showToast("Download failed — check internet");
-    $("offlineCardTitle").textContent = "Use without internet";
-    $("offlineCardSub").textContent = "Download Hindi & English · about 65 MB";
-  } finally {
-    downloadingStarter = false;
-    $("offlineProgressWrap").hidden = true;
-    $("modalProgressWrap").hidden = true;
-    $("downloadOfflineBtn").disabled = false;
-  }
-}
-
-function renderLangPacks() {
-  const list = $("langPackList");
-  const q = ($("langSearch").value || "").trim().toLowerCase();
-  if (!engine.MODELS.length) {
-    list.innerHTML = `<li class="empty-state">Loading languages…</li>`;
-    return;
-  }
-  const rows = engine.MODELS.map((m, idx) => ({ m, idx })).filter(({ m }) => {
-    const names = m.langs.map((l) => engine.langName(l)).join(" ");
-    return !q || `${m.name} ${names}`.toLowerCase().includes(q);
-  });
-  if (!rows.length) {
-    list.innerHTML = `<li class="empty-state">No languages found</li>`;
-    return;
-  }
-  list.innerHTML = rows
-    .map(({ m, idx }) => {
-      const saved = cachedSet.has(m.file);
-      return `
-        <li class="lang-pack-item">
-          <div>
-            <strong>${esc(m.name)}</strong>
-            <small>${m.mb} MB · ${saved ? "Ready offline" : "Online"}</small>
-          </div>
-          <div class="lang-pack-actions">
-            ${
-              saved
-                ? `<button type="button" class="btn btn-sm btn-ghost" data-del-pack="${esc(m.file)}">Remove</button>`
-                : `<button type="button" class="btn btn-sm" data-dl-pack="${idx}">Save</button>`
-            }
-            <button type="button" class="btn btn-sm btn-primary" data-use-pack="${idx}" data-use-lang="${esc(m.langs[0])}">Use</button>
-          </div>
-        </li>
-      `;
+  stream.innerHTML = words
+    .map((w, i) => {
+      if (w.text === "\n" || w.text === "\n\n") return w.text;
+      const sp = i > 0 && !w.join ? " " : "";
+      const t = typeof w.start === "number" ? w.start.toFixed(2) : "0";
+      return `${sp}<span class="w-tok click" data-t="${t}">${esc(w.text)}</span>`;
     })
     .join("");
 }
 
-function renderMyWords() {
-  const list = $("dictList");
-  if (!state.dictionary.length) {
-    list.innerHTML = `<li class="empty-state" style="padding:10px 0">No custom words yet.</li>`;
+// ---------- Dictation commit & cursor insertion ----------
+function insertAtCursor(el, text) {
+  const start = el.selectionStart ?? el.value.length;
+  const end = el.selectionEnd ?? el.value.length;
+  const before = el.value.slice(0, start);
+  const after = el.value.slice(end);
+  const leadSpace = before && !/[\s\n]$/.test(before) && !/^[\n,.;:!?]/.test(text) ? " " : "";
+  const trailSpace = after && !/^[\s\n]/.test(after) ? " " : "";
+  const inserted = `${leadSpace}${text}${trailSpace}`;
+  el.value = before + inserted + after;
+  const newPos = before.length + inserted.length;
+  el.setSelectionRange(newPos, newPos);
+  el.focus();
+  lastCommittedRange = { start: before.length + leadSpace.length, end: before.length + leadSpace.length + text.length, text };
+  updateWordCount();
+}
+
+async function commitDictation(rawText, lang, appId, isSample = false) {
+  const local = processTranscriptLocal(rawText, {
+    appId,
+    dictionary: state.dictionary,
+    snippets: state.snippets,
+    autoCleanup: state.autoCleanup,
+    toneAdapt: state.toneAdapt,
+    autoGreeting: state.autoGreeting,
+  });
+
+  let finalText = local.cleaned;
+  let usedLlm = false;
+
+  if (!isSample && state.llmProvider !== "none" && state.llmApiKey) {
+    try {
+      setEngineStatus("Polishing with LLM…", "processing");
+      const llmOut = await refineWithLLM(rawText, {
+        provider: state.llmProvider,
+        apiKey: state.llmApiKey,
+        appId,
+        language: lang,
+        dictionary: state.dictionary,
+      });
+      if (llmOut) {
+        finalText = llmOut;
+        usedLlm = true;
+      }
+    } catch (err) {
+      toast(`LLM fallback to local cleanup (${err.message})`);
+    }
+  }
+
+  lastPipelineResult = { ...local, cleaned: finalText, lang, appId, usedLlm };
+
+  // Insert directly into the active text box at cursor
+  insertAtCursor($("editorTextarea"), finalText);
+
+  // Auto-copy to clipboard for universal paste into Gmail/WhatsApp/VS Code
+  if (state.autoCopy && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(finalText).catch(() => {});
+  }
+
+  // Render Before/After diff card
+  renderDiffCard(lastPipelineResult);
+
+  // Log to history
+  state.history.unshift({
+    id: uid("h"),
+    ts: Date.now(),
+    appId,
+    lang: lang || "en",
+    raw: local.raw,
+    cleaned: finalText,
+    fillersRemoved: local.stats.fillersRemoved,
+    corrections: local.stats.corrections,
+    dictionaryHits: local.stats.dictionaryHits,
+    snippetsExpanded: local.stats.snippetsExpanded,
+    isSample,
+  });
+  if (state.history.length > 200) state.history.length = 200;
+  saveState(state);
+  renderHistory();
+
+  setEngineStatus("Ready · Inserted & copied", "ready");
+  toast(state.autoCopy ? "Inserted at cursor & copied to clipboard" : "Inserted at cursor");
+}
+
+function renderDiffCard(res) {
+  if (!res) {
+    $("diffCard").hidden = true;
     return;
   }
-  list.innerHTML = state.dictionary
+  $("diffCard").hidden = false;
+  $("diffRaw").textContent = res.raw;
+  $("diffClean").textContent = res.cleaned;
+  const app = TARGET_APPS.find((a) => a.id === res.appId) || TARGET_APPS[0];
+  $("diffCleanLabel").textContent = `${app.name} (${app.tone})${res.usedLlm ? " · LLM polished" : " · Local Flow engine"}`;
+  const chips = [];
+  if (res.stats.fillersRemoved) chips.push(`<span class="stat-chip good">${res.stats.fillersRemoved} filler${res.stats.fillersRemoved > 1 ? "s" : ""} removed</span>`);
+  if (res.stats.corrections) chips.push(`<span class="stat-chip warm">${res.stats.corrections} self-correction${res.stats.corrections > 1 ? "s" : ""}</span>`);
+  if (res.stats.dictionaryHits) chips.push(`<span class="stat-chip good">${res.stats.dictionaryHits} dictionary fix</span>`);
+  if (res.stats.snippetsExpanded.length) chips.push(`<span class="stat-chip good">Snippet: ${esc(res.stats.snippetsExpanded.join(", "))}</span>`);
+  if (res.stats.commands) chips.push(`<span class="stat-chip">${res.stats.commands} voice command${res.stats.commands > 1 ? "s" : ""}</span>`);
+  if (!chips.length) chips.push(`<span class="stat-chip">Formatted &amp; toned</span>`);
+  $("diffBadges").innerHTML = chips.join("");
+}
+
+// ---------- Toggle Dictation ----------
+async function toggleDictation(forNote = false) {
+  if (engine.recording) {
+    engine.stopRecording();
+    return;
+  }
+  noteRecordingActive = forNote;
+  if (forNote) {
+    noteStartTs = Date.now();
+    $("noteRecordBtn").textContent = "Stop recording";
+    $("noteRecordBtn").classList.add("btn-danger");
+  }
+  try {
+    engine.whisperMode = state.whisperMode;
+    engine.whisperGain = state.whisperGain;
+    engine.rawMic = state.rawMic;
+    await engine.startRecording({
+      modelIndex: state.model,
+      lang: state.lang,
+    });
+  } catch (err) {
+    noteRecordingActive = false;
+    $("noteRecordBtn").textContent = "Start recording";
+    $("noteRecordBtn").classList.remove("btn-danger");
+    toast(err.message || "Microphone unavailable");
+    setEngineStatus("Mic error", "error");
+  }
+}
+
+// ---------- Navigation Tabs ----------
+function switchView(viewId, focusTab = false) {
+  activeView = viewId;
+  document.querySelectorAll('[role="tab"]').forEach((tab) => {
+    const selected = tab.dataset.view === viewId;
+    tab.setAttribute("aria-selected", String(selected));
+    if (selected && focusTab) tab.focus();
+  });
+  document.querySelectorAll('[role="tabpanel"]').forEach((panel) => {
+    const match = panel.id === `view-${viewId}`;
+    if (match) {
+      panel.removeAttribute("hidden");
+      panel.setAttribute("tabindex", "0");
+    } else {
+      panel.setAttribute("hidden", "until-found");
+      panel.removeAttribute("tabindex");
+    }
+  });
+}
+
+function setupTabs() {
+  const tabs = [...document.querySelectorAll('[role="tab"]')];
+  tabs.forEach((tab, idx) => {
+    tab.addEventListener("click", () => switchView(tab.dataset.view));
+    tab.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        switchView(tabs[(idx + 1) % tabs.length].dataset.view, true);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        switchView(tabs[(idx - 1 + tabs.length) % tabs.length].dataset.view, true);
+      }
+    });
+  });
+  document.querySelectorAll('[role="tabpanel"]').forEach((panel) => {
+    panel.addEventListener("beforematch", () => {
+      const id = panel.id.replace("view-", "");
+      switchView(id);
+    });
+  });
+}
+
+// ---------- Target App Switcher ----------
+function renderAppSwitcher() {
+  $("appSwitcher").innerHTML = TARGET_APPS.map(
+    (app) => `<button type="button" class="app-chip" data-app="${app.id}" aria-pressed="${app.id === state.targetApp}">
+      <span>${esc(app.name)}</span>
+      <span class="app-chip-tone">${esc(app.tone)}</span>
+    </button>`
+  ).join("");
+  $("appSwitcher").querySelectorAll(".app-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.targetApp = btn.dataset.app;
+      saveState(state);
+      applyTargetApp();
+    });
+  });
+  applyTargetApp();
+}
+
+function applyTargetApp() {
+  const app = TARGET_APPS.find((a) => a.id === state.targetApp) || TARGET_APPS[0];
+  $("appSwitcher").querySelectorAll(".app-chip").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.app === app.id));
+  });
+  $("composerCard").dataset.app = app.id;
+  $("composerAppName").textContent = app.name;
+  $("composerToneTag").textContent = app.tone;
+  $("composerHint").textContent = app.hint;
+  $("editorTextarea").placeholder = app.placeholder;
+  $("emailMeta").hidden = app.id !== "gmail";
+  $("waThread").hidden = app.id !== "whatsapp";
+  updateBubbleMeta();
+}
+
+function renderSamplePills() {
+  $("samplePills").innerHTML = SAMPLE_UTTERANCES.map(
+    (s, i) => `<button type="button" class="sample-pill" data-idx="${i}">Try: ${esc(s.label)}</button>`
+  ).join("");
+  $("samplePills").querySelectorAll(".sample-pill").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sample = SAMPLE_UTTERANCES[Number(btn.dataset.idx)];
+      state.targetApp = sample.appId;
+      saveState(state);
+      applyTargetApp();
+      const ed = $("editorTextarea");
+      if (ed.value.trim()) {
+        ed.value = ed.value.trimEnd() + "\n\n";
+        ed.setSelectionRange(ed.value.length, ed.value.length);
+      }
+      await commitDictation(sample.raw, sample.lang, sample.appId, true);
+    });
+  });
+}
+
+// ---------- Model & Language selects ----------
+function populateModelSelects() {
+  const sel = $("modelSelect");
+  const keep = state.model;
+  sel.innerHTML = `<option value="auto">Auto-detect</option>`;
+  engine.MODELS.forEach((m, i) => {
+    sel.insertAdjacentHTML("beforeend", `<option value="${i}">${esc(m.name)}</option>`);
+  });
+  sel.value = keep;
+  engine.selectedModel = sel.value;
+  syncLangSelect();
+}
+
+function syncLangSelect() {
+  const isAuto = $("modelSelect").value === "auto";
+  $("langSelectRow").hidden = isAuto;
+  if (isAuto) return;
+  const M = engine.MODELS[Number($("modelSelect").value)];
+  if (!M) return;
+  $("langSelect").innerHTML = M.langs
+    .map((l) => `<option value="${l}">${esc(engine.langName(l))}</option>`)
+    .join("");
+  if (M.langs.includes(state.lang)) $("langSelect").value = state.lang;
+  else {
+    state.lang = M.langs[0];
+    $("langSelect").value = state.lang;
+  }
+  engine.selectedLang = state.lang;
+  updateBubbleMeta();
+}
+
+// ---------- Notetaker ----------
+function getActiveNote() {
+  return state.notes.find((n) => n.id === activeNoteId) || state.notes[0] || null;
+}
+
+async function commitMeetingSegment(rawText, lang) {
+  const note = getActiveNote();
+  if (!note) return;
+  const local = processTranscriptLocal(rawText, {
+    appId: "docs",
+    dictionary: state.dictionary,
+    snippets: state.snippets,
+    autoCleanup: state.autoCleanup,
+    toneAdapt: true,
+  });
+  const elapsed = noteStartTs ? Math.round((Date.now() - noteStartTs) / 1000) : note.segments.length * 20;
+  note.segments.push({
+    id: uid("seg"),
+    speaker: activeSpeaker || "You",
+    time: elapsed,
+    timeLabel: formatTime(elapsed),
+    text: local.cleaned,
+  });
+  note.lang = lang || note.lang;
+  saveState(state);
+  renderNotetaker();
+}
+
+function renderNotetaker() {
+  $("notesList").innerHTML = state.notes
     .map(
-      (d) => `
-      <li class="dict-item">
-        <span><strong>${esc(d.term)}</strong>${d.alias ? `<small>← ${esc(d.alias)}</small>` : ""}</span>
-        <button type="button" class="btn btn-sm btn-ghost danger-text" data-del-dict="${esc(d.id)}" aria-label="Remove ${esc(d.term)}">×</button>
-      </li>`
+      (n) => `<button type="button" class="note-item ${n.id === activeNoteId ? "active" : ""}" data-id="${n.id}">
+        <strong>${esc(n.title)}</strong>
+        <small>${n.segments.length} turns · ${new Date(n.createdAt).toLocaleDateString()}${n.isSample ? " · Sample" : ""}</small>
+      </button>`
     )
     .join("");
-}
+  $("notesList").querySelectorAll(".note-item").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeNoteId = btn.dataset.id;
+      const n = getActiveNote();
+      if (n && !n.speakers.includes(activeSpeaker)) activeSpeaker = n.speakers[0] || "You";
+      renderNotetaker();
+    });
+  });
 
-// --- Saved Notes Drawer ---
-function renderHistory() {
-  const q = ($("historySearch").value || "").trim().toLowerCase();
-  const items = state.history.filter((h) => !q || h.text.toLowerCase().includes(q) || h.lang.toLowerCase().includes(q));
-  $("historyBadge").hidden = state.history.length === 0;
-  $("historyEmpty").hidden = items.length > 0;
-  $("historyLimitNote").hidden = state.proActive || state.history.length < FREE_HISTORY_LIMIT - 2;
-  if (!$("historyLimitNote").hidden) {
-    $("historyLimitNote").textContent = `Free plan saves your last ${FREE_HISTORY_LIMIT} notes.`;
+  const note = getActiveNote();
+  if (!note) {
+    $("noteEditorCard").innerHTML = `<div class="empty-state">Create a new note to start recording meetings without bots.</div>`;
+    return;
   }
 
-  $("historyList").innerHTML = items
-    .map((h) => {
-      const editing = editingId === h.id;
-      return `
-        <li class="history-item" data-hid="${esc(h.id)}">
-          <div class="history-item-meta">
-            <span class="mini-tag">${esc(h.lang)}</span>
-            <span>${formatWhen(h.ts)}</span>
-          </div>
-          ${
-            editing
-              ? `<textarea class="history-edit-box" data-edit-box="${esc(h.id)}" aria-label="Edit note">${esc(h.text)}</textarea>`
-              : `<p class="history-text">${esc(h.text)}</p>`
-          }
-          <div class="history-actions">
-            ${
-              editing
-                ? `<button type="button" data-save-edit="${esc(h.id)}">Save</button>
-                   <button type="button" data-cancel-edit="1">Cancel</button>`
-                : `<button type="button" data-open-hist="${esc(h.id)}">Open</button>
-                   <button type="button" data-copy-hist="${esc(h.id)}">Copy</button>
-                   <button type="button" data-edit-hist="${esc(h.id)}">Edit</button>
-                   <button type="button" class="del-btn" data-del-hist="${esc(h.id)}">Delete</button>`
-            }
-          </div>
-        </li>
-      `;
-    })
-    .join("");
-}
+  $("noteTitleInput").value = note.title;
+  $("speakerStrip").innerHTML =
+    `<span style="font-size:12px;color:var(--muted);font-weight:600">Active speaker:</span>` +
+    note.speakers
+      .map(
+        (sp) => `<button type="button" class="speaker-chip ${sp === activeSpeaker ? "active" : ""}" data-sp="${esc(sp)}">${esc(sp)}</button>`
+      )
+      .join("") +
+    `<button type="button" class="btn btn-sm btn-ghost" id="addSpeakerBtn">+ Speaker</button>`;
 
-function setupDrawer() {
-  const drawer = $("historyDrawer");
-  const openBtn = $("historyOpenBtn");
-  const scroller = drawer.querySelector(".Drawer-scroller");
-  const sheet = drawer.querySelector(".Drawer-sheet");
-
-  async function open() {
-    renderHistory();
-    drawer.showModal();
-    if (!CSS.supports("scroll-initial-target", "nearest")) {
-      scroller.scrollTo({ left: 0, behavior: "instant" });
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    }
-    scroller.scrollTo({ left: sheet.offsetWidth, behavior: "auto" });
-  }
-  const close = () => scroller.scrollTo({ left: 0, behavior: "auto" });
-
-  const obs = new IntersectionObserver(
-    (entries) => {
-      const e = entries.at(-1);
-      if (e.intersectionRatio < 0.01 && drawer.open) {
-        drawer.close();
-        openBtn.setAttribute("aria-expanded", "false");
-        editingId = null;
-      } else if (e.intersectionRatio >= 0.99) {
-        openBtn.setAttribute("aria-expanded", "true");
-      }
-    },
-    { root: drawer, threshold: [0.01, 1] }
-  );
-  obs.observe(sheet);
-
-  if (!CSS.supports("animation-timeline: scroll()")) {
-    scroller.addEventListener("scroll", () => {
-      const ratio = sheet.offsetWidth ? Math.min(1, Math.max(0, scroller.scrollLeft / sheet.offsetWidth)) : 0;
-      drawer.style.setProperty("--drawer-backdrop", String(ratio));
+  $("speakerStrip").querySelectorAll(".speaker-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      activeSpeaker = chip.dataset.sp;
+      renderNotetaker();
+    });
+  });
+  const addSp = $("addSpeakerBtn");
+  if (addSp) {
+    addSp.addEventListener("click", () => {
+      const name = prompt("Add speaker name:", `Speaker ${note.speakers.length + 1}`);
+      if (!name?.trim()) return;
+      if (!note.speakers.includes(name.trim())) note.speakers.push(name.trim());
+      activeSpeaker = name.trim();
+      saveState(state);
+      renderNotetaker();
     });
   }
 
-  openBtn.addEventListener("click", open);
-  $("historyCloseBtn").addEventListener("click", close);
-  drawer.addEventListener("click", (e) => { if (!sheet.contains(e.target)) close(); });
-  drawer.addEventListener("cancel", (e) => { if (e.cancelable) { e.preventDefault(); close(); } });
+  const segEl = $("segmentList");
+  if (!note.segments.length) {
+    segEl.innerHTML = `<div class="empty-state">No transcript yet. Click "Start recording" or add a turn below.</div>`;
+  } else {
+    segEl.innerHTML = note.segments
+      .map(
+        (s) => `<div class="segment-row">
+          <div class="seg-meta">
+            <button type="button" class="seg-speaker" data-seg="${s.id}" title="Click to cycle speaker">${esc(s.speaker)}</button>
+            <span class="seg-time">${esc(s.timeLabel || formatTime(s.time || 0))}</span>
+          </div>
+          <p class="seg-text">${esc(s.text)}</p>
+        </div>`
+      )
+      .join("");
+    segEl.querySelectorAll(".seg-speaker").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const seg = note.segments.find((x) => x.id === btn.dataset.seg);
+        if (!seg) return;
+        const idx = note.speakers.indexOf(seg.speaker);
+        seg.speaker = note.speakers[(idx + 1) % note.speakers.length];
+        saveState(state);
+        renderNotetaker();
+      });
+    });
+  }
 
-  // Swipe left to delete a saved note
-  let swiped = null, startX = 0, dx = 0;
-  $("historyList").addEventListener("pointerdown", (e) => {
-    if (e.target.closest("button, textarea")) return;
-    swiped = e.target.closest(".history-item");
-    startX = e.clientX; dx = 0;
-  });
-  $("historyList").addEventListener("pointermove", (e) => {
-    if (!swiped) return;
-    dx = Math.min(0, e.clientX - startX);
-    if (dx < -8) {
-      swiped.style.transform = `translateX(${dx}px)`;
-      swiped.style.opacity = String(Math.max(0.35, 1 + dx / 180));
-    }
-  });
-  const end = () => {
-    if (!swiped) return;
-    const item = swiped; swiped = null;
-    if (dx < -96) {
-      state.history = state.history.filter((h) => h.id !== item.dataset.hid);
-      saveState(state); renderHistory(); showToast("Note deleted");
-    } else {
-      item.style.transform = ""; item.style.opacity = "";
-    }
-  };
-  $("historyList").addEventListener("pointerup", end);
-  $("historyList").addEventListener("pointercancel", end);
-  return { close };
+  const sumWrap = $("noteSummaryWrap");
+  if (!note.summary) {
+    sumWrap.hidden = true;
+  } else {
+    const sum = note.summary;
+    sumWrap.hidden = false;
+    sumWrap.innerHTML = `
+      <div>
+        <h4>Meeting Overview</h4>
+        <p style="margin:0;font-size:14px">${esc(sum.overview)}</p>
+      </div>
+      <div class="summary-cols">
+        <div>
+          <h4>Key Highlights</h4>
+          <ul>${(sum.highlights.length ? sum.highlights : ["No highlights yet."]).map((h) => `<li>${esc(h)}</li>`).join("")}</ul>
+        </div>
+        <div>
+          <h4>Action Items</h4>
+          <ul>${(sum.actionItems.length ? sum.actionItems : [{ speaker: "", text: "No explicit action items detected." }]).map((a) => `<li>${a.speaker ? `<strong>${esc(a.speaker)}:</strong> ` : ""}${esc(a.text)}</li>`).join("")}</ul>
+        </div>
+      </div>
+      ${sum.topics.length ? `<div><h4>Topics</h4><div class="topic-pills">${sum.topics.map((t) => `<span class="topic-pill">${esc(t)}</span>`).join("")}</div></div>` : ""}
+      ${sum.speakerStats.length ? `<div><h4>Speaker Share</h4><div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px">${sum.speakerStats.map((st) => `<span><strong>${esc(st.speaker)}</strong> ${st.share}% (${st.words}w)</span>`).join("")}</div></div>` : ""}
+    `;
+  }
 }
 
-function bindEvents(drawer) {
-  // Language pill
-  $("langSegmented").addEventListener("click", (e) => {
-    const btn = e.target.closest(".seg-btn");
-    if (!btn) return;
-    state.langMode = btn.dataset.lang;
-    state.modelIndex = "auto";
-    saveState(state);
-    syncLangUI();
-    showToast(btn.textContent);
+// ---------- Dictionary & Snippets ----------
+function renderDictionary() {
+  const dictEl = $("dictList");
+  if (!state.dictionary.length) {
+    dictEl.innerHTML = `<div class="empty-state">No custom words yet.</div>`;
+  } else {
+    dictEl.innerHTML = state.dictionary
+      .map(
+        (d) => `<div class="list-row">
+          <div class="list-row-main">
+            <strong>${esc(d.term)}</strong>
+            <small>${d.alias ? `Replaces "${esc(d.alias)}"` : "Preserves exact casing"}</small>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <label class="switch" title="Enable/disable">
+              <input type="checkbox" data-dict-toggle="${d.id}" ${d.enabled ? "checked" : ""}>
+              <span class="switch-track"></span>
+            </label>
+            <button type="button" class="btn btn-sm btn-ghost" data-dict-del="${d.id}" aria-label="Delete ${esc(d.term)}">✕</button>
+          </div>
+        </div>`
+      )
+      .join("");
+    dictEl.querySelectorAll("[data-dict-toggle]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const item = state.dictionary.find((x) => x.id === inp.dataset.dictToggle);
+        if (item) {
+          item.enabled = inp.checked;
+          saveState(state);
+        }
+      });
+    });
+    dictEl.querySelectorAll("[data-dict-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.dictionary = state.dictionary.filter((x) => x.id !== btn.dataset.dictDel);
+        saveState(state);
+        renderDictionary();
+      });
+    });
+  }
+
+  const snipEl = $("snippetList");
+  if (!state.snippets.length) {
+    snipEl.innerHTML = `<div class="empty-state">No voice snippets yet.</div>`;
+  } else {
+    snipEl.innerHTML = state.snippets
+      .map(
+        (s) => `<div class="list-row">
+          <div class="list-row-main">
+            <strong>"${esc(s.trigger)}" <span class="code-tag">${esc(s.category || "Snippet")}</span></strong>
+            <p>${esc(s.expansion)}</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <label class="switch" title="Enable/disable">
+              <input type="checkbox" data-snip-toggle="${s.id}" ${s.enabled ? "checked" : ""}>
+              <span class="switch-track"></span>
+            </label>
+            <button type="button" class="btn btn-sm btn-ghost" data-snip-del="${s.id}" aria-label="Delete snippet">✕</button>
+          </div>
+        </div>`
+      )
+      .join("");
+    snipEl.querySelectorAll("[data-snip-toggle]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const item = state.snippets.find((x) => x.id === inp.dataset.snipToggle);
+        if (item) {
+          item.enabled = inp.checked;
+          saveState(state);
+        }
+      });
+    });
+    snipEl.querySelectorAll("[data-snip-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.snippets = state.snippets.filter((x) => x.id !== btn.dataset.snipDel);
+        saveState(state);
+        renderDictionary();
+      });
+    });
+  }
+}
+
+// ---------- Languages Hub ----------
+function renderLanguages() {
+  const q = $("langSearchInput").value.trim().toLowerCase();
+  const grid = $("langGrid");
+  if (!engine.MODELS.length) {
+    grid.innerHTML = `<div class="empty-state">Loading language packs…</div>`;
+    return;
+  }
+
+  const filtered = engine.MODELS.map((m, idx) => ({ m, idx })).filter(({ m }) => {
+    if (langFilterGroup === "indic" && !INDIC_FILES.has(m.file)) return false;
+    if (langFilterGroup === "europe" && !EUROPE_FILES.has(m.file)) return false;
+    if (langFilterGroup === "asia" && (EUROPE_FILES.has(m.file) || INDIC_FILES.has(m.file))) return false;
+    if (langFilterGroup === "loaded" && !engine.loaded[m.file]) return false;
+    if (!q) return true;
+    const hay = `${m.name} ${m.file} ${m.langs.join(" ")} ${m.langs.map((l) => engine.langName(l)).join(" ")}`.toLowerCase();
+    return hay.includes(q);
   });
 
-  $("moreLangBtn").addEventListener("click", async () => {
-    await engine.loadRuntimeManifest().catch(() => {});
-    renderLangPacks();
-    $("langDialog").showModal();
+  if (!filtered.length) {
+    grid.innerHTML = `<div class="empty-state">No language packs match your filter.</div>`;
+    return;
+  }
+
+  grid.innerHTML = filtered
+    .map(({ m, idx }) => {
+      const isLoaded = Boolean(engine.loaded[m.file]);
+      return `<div class="lang-card">
+        <div>
+          <div class="lang-card-top">
+            <h3>${esc(m.name)}</h3>
+            <span class="stat-chip ${isLoaded ? "good" : ""}">${isLoaded ? "Loaded" : `${m.mb} MB`}</span>
+          </div>
+          <div class="lang-codes" style="margin-top:8px">
+            ${m.langs.slice(0, 8).map((l) => `<span class="code-tag">${esc(l)}</span>`).join("")}
+            ${m.langs.length > 8 ? `<span class="code-tag">+${m.langs.length - 8}</span>` : ""}
+          </div>
+        </div>
+        <div class="lang-card-foot">
+          <span class="mono">${esc(m.file)}</span>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn btn-sm" data-use-model="${idx}">Use</button>
+            <button type="button" class="btn btn-sm ${isLoaded ? "btn-ghost" : "btn-primary"}" data-preload-model="${idx}" ${isLoaded ? "disabled" : ""}>${isLoaded ? "Ready" : "Preload"}</button>
+          </div>
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  grid.querySelectorAll("[data-use-model]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.model = btn.dataset.useModel;
+      engine.selectedModel = state.model;
+      $("modelSelect").value = state.model;
+      syncLangSelect();
+      saveState(state);
+      switchView("dictate");
+      toast(`Selected ${engine.MODELS[Number(state.model)].name}`);
+    });
+  });
+  grid.querySelectorAll("[data-preload-model]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "Loading…";
+      await engine.getModel(Number(btn.dataset.preloadModel));
+      renderLanguages();
+    });
+  });
+}
+
+// ---------- History ----------
+function renderHistory() {
+  const q = $("historySearchInput").value.trim().toLowerCase();
+  const totalWords = state.history.reduce((s, h) => s + (h.cleaned ? h.cleaned.trim().split(/\s+/).length : 0), 0);
+  const totalFillers = state.history.reduce((s, h) => s + (h.fillersRemoved || 0), 0);
+  const totalCorr = state.history.reduce((s, h) => s + (h.corrections || 0), 0);
+  const minsSaved = ((totalWords / 40) - (totalWords / 140)).toFixed(1);
+
+  $("historyStats").innerHTML = `
+    <div class="stat-card"><span>Words dictated</span><strong>${totalWords}</strong></div>
+    <div class="stat-card"><span>Fillers removed</span><strong>${totalFillers}</strong></div>
+    <div class="stat-card"><span>Self-corrections</span><strong>${totalCorr}</strong></div>
+    <div class="stat-card"><span>Est. min saved</span><strong>${Math.max(0, Number(minsSaved))}</strong></div>
+  `;
+
+  const items = state.history.filter((h) => {
+    if (!q) return true;
+    return `${h.cleaned} ${h.raw} ${h.appId} ${h.lang}`.toLowerCase().includes(q);
   });
 
-  // Raw / Clean toggle
-  $("textModeSegmented").addEventListener("click", (e) => {
-    const btn = e.target.closest(".seg-btn");
-    if (!btn) return;
-    state.textMode = btn.dataset.mode;
-    saveState(state);
-    syncTextModeUI();
-    reapplyMode();
+  const list = $("historyList");
+  if (!items.length) {
+    list.innerHTML = `<div class="empty-state">No dictations recorded yet.</div>`;
+    return;
+  }
+
+  list.innerHTML = items
+    .map((h) => {
+      const app = TARGET_APPS.find((a) => a.id === h.appId) || TARGET_APPS[0];
+      return `<div class="list-row">
+        <div class="list-row-main" style="flex:1">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px">
+            <span class="tone-tag">${esc(app.name)}</span>
+            <span class="code-tag">${esc((h.lang || "en").toUpperCase())}</span>
+            <small>${new Date(h.ts).toLocaleString()}${h.isSample ? " · Sample" : ""}</small>
+          </div>
+          <strong style="font-weight:500">${esc(h.cleaned)}</strong>
+          <small>Raw: ${esc(h.raw)}</small>
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          <button type="button" class="btn btn-sm" data-hist-copy="${h.id}">Copy</button>
+          <button type="button" class="btn btn-sm" data-hist-insert="${h.id}">Insert</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-hist-del="${h.id}">✕</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  list.querySelectorAll("[data-hist-copy]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const h = state.history.find((x) => x.id === btn.dataset.histCopy);
+      if (h) navigator.clipboard?.writeText(h.cleaned).then(() => toast("Copied"));
+    });
+  });
+  list.querySelectorAll("[data-hist-insert]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const h = state.history.find((x) => x.id === btn.dataset.histInsert);
+      if (h) {
+        switchView("dictate");
+        insertAtCursor($("editorTextarea"), h.cleaned);
+      }
+    });
+  });
+  list.querySelectorAll("[data-hist-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.history = state.history.filter((x) => x.id !== btn.dataset.histDel);
+      saveState(state);
+      renderHistory();
+    });
+  });
+}
+
+// ---------- Diagnostics ----------
+function renderDiagnostics(info) {
+  const sha = info?.sha256 || engine.runtime?.sourceSha256 || "—";
+  const threads = info?.threads || engine.actualThreads || 1;
+  const iso = Boolean(self.crossOriginIsolated);
+  const loadedCount = Object.keys(engine.loaded).length;
+  $("diagnosticsGrid").innerHTML = `
+    <div class="stat-card"><span>COOP / COEP</span><strong>${iso ? "Isolated" : "Standard"}</strong></div>
+    <div class="stat-card"><span>WASM Threads</span><strong>${threads}</strong></div>
+    <div class="stat-card"><span>Model Packs</span><strong>${engine.MODELS.length || 37}</strong></div>
+    <div class="stat-card"><span>Loaded in RAM</span><strong>${loadedCount}</strong></div>
+    <div class="stat-card" style="grid-column:1 / -1">
+      <span>Engine build fingerprint</span>
+      <strong style="font-family:var(--font-mono);font-size:13px;margin-top:6px;word-break:break-all">${esc(sha)}</strong>
+    </div>
+  `;
+}
+
+// ---------- Draggable Floating Flow Bubble ----------
+function setupDraggableBubble() {
+  const bubble = $("flowBubble");
+  let dragging = false;
+  let moved = false;
+  let startX = 0, startY = 0, origLeft = 0, origTop = 0;
+
+  bubble.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button")) return;
+    dragging = true;
+    moved = false;
+    const rect = bubble.getBoundingClientRect();
+    startX = e.clientX;
+    startY = e.clientY;
+    origLeft = rect.left;
+    origTop = rect.top;
+    bubble.classList.add("dragging");
+    bubble.setPointerCapture(e.pointerId);
   });
 
-  // Tap anywhere inside notepad card to focus keyboard editing
-  $("notepadBody").addEventListener("click", () => {
-    if (!engine.recording) $("noteInput").focus();
+  bubble.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+    const rect = bubble.getBoundingClientRect();
+    const x = Math.max(8, Math.min(window.innerWidth - rect.width - 8, origLeft + dx));
+    const y = Math.max(72, Math.min(window.innerHeight - rect.height - 8, origTop + dy));
+    bubble.style.left = `${x}px`;
+    bubble.style.top = `${y}px`;
+    bubble.style.bottom = "auto";
+    bubble.style.transform = "none";
   });
 
-  $("noteInput").addEventListener("input", () => {
-    spokenRaw = $("noteInput").value;
-    updateMeta();
+  bubble.addEventListener("pointerup", () => {
+    dragging = false;
+    bubble.classList.remove("dragging");
+    void moved;
+  });
+}
+
+// ---------- Accessible Dialog (Modern Web Guidance) ----------
+function setupGuideDialog() {
+  const dialog = $("guideDialog");
+
+  function canTransitionDisplay() {
+    if (!window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) return false;
+    const probe = document.createElement("div");
+    probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
+    document.body.appendChild(probe);
+    getComputedStyle(probe).display;
+    probe.style.display = "none";
+    const ok = getComputedStyle(probe).display === "block";
+    probe.remove();
+    return ok;
+  }
+
+  async function closeTopLayer(el) {
+    const canExit = window.CSS?.supports?.("overlay", "auto") && canTransitionDisplay();
+    if (!canExit) {
+      el.setAttribute("data-closing", "");
+      const anims = el.getAnimations({ subtree: true });
+      if (anims.length) {
+        await Promise.race([
+          Promise.allSettled(anims.map((a) => a.finished)),
+          new Promise((r) => setTimeout(r, 400)),
+        ]);
+      }
+      if (!el.hasAttribute("data-closing")) return;
+      el.removeAttribute("data-closing");
+    }
+    el.close();
+  }
+
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    dialog.addEventListener("click", (ev) => {
+      if (ev.target !== dialog) return;
+      const r = dialog.getBoundingClientRect();
+      const inside = r.top <= ev.clientY && ev.clientY <= r.top + r.height && r.left <= ev.clientX && ev.clientX <= r.left + r.width;
+      if (!inside) closeTopLayer(dialog);
+    });
+  }
+
+  dialog.addEventListener("cancel", (ev) => {
+    ev.preventDefault();
+    closeTopLayer(dialog);
   });
 
-  // Sample chips
-  $("sampleChips").addEventListener("click", async (e) => {
-    const chip = e.target.closest(".sample-chip");
-    if (!chip) return;
-    const s = SAMPLE_NOTES.find((x) => x.id === chip.dataset.sample);
-    if (s) await commitText(s.raw, { lang: s.lang, durationSec: 0, save: true });
-  });
+  function renderSlide() {
+    const s = ONBOARD_SLIDES[onboardStep];
+    $("onboardSlide").innerHTML = `<h3 style="margin:0;font-size:18px">${esc(s.title)}</h3><p style="margin:0;font-size:14px;color:var(--ink-secondary);line-height:1.6">${esc(s.body)}</p>`;
+    $("onboardDots").innerHTML = ONBOARD_SLIDES.map((_, i) => `<span class="${i === onboardStep ? "active" : ""}"></span>`).join("");
+    $("onboardPrevBtn").disabled = onboardStep === 0;
+    $("onboardNextBtn").textContent = onboardStep === ONBOARD_SLIDES.length - 1 ? "Done" : "Next";
+  }
 
-  // Clear & Copy buttons
-  $("clearBtn").addEventListener("click", () => {
-    $("noteInput").value = "";
-    spokenRaw = "";
-    updateMeta();
+  $("openGuideBtn").addEventListener("click", () => {
+    renderSlide();
+    dialog.showModal();
   });
-
-  $("copyBtn").addEventListener("click", async () => {
-    const val = $("noteInput").value.trim();
-    if (!val) { showToast("Nothing to copy yet"); return; }
-    if (await copyText(val)) showToast("Copied!");
+  $("closeGuideBtn").addEventListener("click", () => closeTopLayer(dialog));
+  $("onboardPrevBtn").addEventListener("click", () => {
+    if (onboardStep > 0) onboardStep--;
+    renderSlide();
   });
-
-  // Tap / Hold mode toggle
-  $("micModeBtn").addEventListener("click", () => {
-    state.micMode = state.micMode === "tap" ? "hold" : "tap";
-    $("micModeLabel").textContent = state.micMode === "hold" ? "Hold" : "Tap";
-    saveState(state);
-    if (!engine.recording) setMicState(engine.ready ? "ready" : engine.initError ? "error" : "loading");
-    showToast(state.micMode === "hold" ? "Hold to speak" : "Tap to speak");
-  });
-
-  // Mic pill (supports BOTH Tap and Hold + slide up to cancel)
-  const pill = $("micPill");
-  pill.addEventListener("click", (e) => {
-    if (state.micMode === "hold") { e.preventDefault(); return; }
-    if (engine.recording) engine.stopRecording();
-    else startSpeaking();
-  });
-  pill.addEventListener("pointerdown", (e) => {
-    if (state.micMode !== "hold" || e.button > 0) return;
-    holdingPointerId = e.pointerId;
-    holdStartY = e.clientY;
-    holdCanceled = false;
-    pill.setAttribute("data-holding", "true");
-    pill.setPointerCapture?.(e.pointerId);
-    if (!engine.recording) startSpeaking();
-  });
-  pill.addEventListener("pointermove", (e) => {
-    if (holdingPointerId !== e.pointerId || !engine.recording) return;
-    const cancel = holdStartY - e.clientY > 56;
-    if (cancel !== holdCanceled) {
-      holdCanceled = cancel;
-      setMicState(cancel ? "cancel-zone" : "listening");
+  $("onboardNextBtn").addEventListener("click", () => {
+    if (onboardStep < ONBOARD_SLIDES.length - 1) {
+      onboardStep++;
+      renderSlide();
+    } else {
+      closeTopLayer(dialog);
     }
   });
-  const endHold = (e) => {
-    if (holdingPointerId !== e.pointerId) return;
-    holdingPointerId = null;
-    pill.removeAttribute("data-holding");
-    if (holdCanceled) { holdCanceled = false; cancelSpeaking(); }
-    else if (engine.recording) engine.stopRecording();
-  };
-  pill.addEventListener("pointerup", endHold);
-  pill.addEventListener("pointercancel", endHold);
-  $("cancelBtn").addEventListener("click", cancelSpeaking);
+}
 
-  // Theme toggle
-  $("themeToggleBtn").addEventListener("click", () => {
-    const next = state.theme === "dark" ? "light" : "dark";
-    applyTheme(next);
-  });
+// ---------- Keyboard Shortcut (Push-to-Talk & Toggle) ----------
+function updateShortcutHint() {
+  const isTouch = window.innerWidth <= 720 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+  if (isTouch) {
+    $("shortcutHint").textContent = "Tap Dictate below (or Start dictation) to speak";
+    $("modeSubLabel").textContent = "Tap to start/stop";
+    return;
+  }
+  const k = state.shortcutKey;
+  $("shortcutHint").innerHTML =
+    state.shortcutMode === "hold"
+      ? `Hold <kbd>${esc(k)}</kbd> to talk · Release to insert · <kbd>Esc</kbd> to cancel`
+      : `Press <kbd>${esc(k)}</kbd> to toggle mic · <kbd>Esc</kbd> to cancel`;
+  $("modeSubLabel").textContent = state.shortcutMode === "hold" ? "Hold key or click" : "Tap to start/stop";
+}
 
-  // Offline download card & retry
-  $("retryBtn").addEventListener("click", () => engine.init({ forceSingleThread: true }));
-  $("downloadOfflineBtn").addEventListener("click", runStarterDownload);
-  $("proDownloadStarterBtn").addEventListener("click", runStarterDownload);
-  $("laterOfflineBtn").addEventListener("click", () => {
-    state.offlineBannerDismissed = true;
-    saveState(state);
-    $("offlineCard").hidden = true;
-  });
-
-  // Pro modal
-  $("proOpenBtn").addEventListener("click", async () => {
-    await refreshOfflineUI();
-    renderProUI();
-    renderMyWords();
-    $("proDialog").showModal();
-  });
-  $("openLanguagesBtn").addEventListener("click", async () => {
-    await closeModal($("proDialog"));
-    await engine.loadRuntimeManifest().catch(() => {});
-    renderLangPacks();
-    $("langDialog").showModal();
-  });
-  document.querySelectorAll("[data-close-modal]").forEach((b) => {
-    b.addEventListener("click", () => closeModal($(b.dataset.closeModal)));
-  });
-  ["proDialog", "langDialog"].forEach((id) => wireLightDismiss($(id)));
-
-  $("currencyToggle").addEventListener("click", (e) => {
-    const btn = e.target.closest(".seg-btn");
-    if (!btn) return;
-    state.planCurrency = btn.dataset.currency;
-    saveState(state);
-    renderProUI();
-  });
-  $("upgradeProBtn").addEventListener("click", async () => {
-    const res = await startProCheckout({ currency: state.planCurrency, interval: "monthly" });
-    if (res?.status === "unconfigured") $("checkoutNote").textContent = res.message;
-    else if (res?.status === "success") {
-      state.proActive = true; saveState(state); renderProUI();
-      await closeModal($("proDialog")); showToast("Welcome to Pro!");
-    }
-  });
-  $("restoreBtn").addEventListener("click", async () => {
-    const res = await restorePurchases();
-    $("checkoutNote").textContent = res.restored ? "Restored!" : "Ready for Razorpay or Google Play Billing.";
-  });
-  $("previewProBtn").addEventListener("click", () => {
-    state.proActive = !state.proActive;
-    saveState(state);
-    renderProUI();
-  });
-  $("clearCacheBtn").addEventListener("click", async () => {
-    await clearAllCachedModels();
-    state.offlineBannerDismissed = false;
-    saveState(state);
-    await refreshOfflineUI();
-    showToast("Downloads cleared");
-  });
-
-  $("prefAutoCopy").addEventListener("change", (e) => { state.autoCopy = e.target.checked; saveState(state); });
-  $("prefQuietBoost").addEventListener("change", (e) => {
-    state.quietBoost = e.target.checked;
-    engine.quietBoost = e.target.checked;
-    saveState(state);
-  });
-
-  // My words
-  $("addDictForm").addEventListener("submit", (e) => {
-    e.preventDefault();
-    if (!state.proActive && state.dictionary.length >= 3) {
-      $("checkoutNote").textContent = "Upgrade to Pro to add more custom words.";
+function setupShortcuts() {
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && engine.recording) {
+      engine.cancelRecording();
+      shortcutHeld = false;
+      toast("Dictation cancelled");
       return;
     }
+    const isMatch = e.key === state.shortcutKey;
+    if (!isMatch || e.repeat) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === "SELECT") return;
+    if (state.shortcutMode === "hold") {
+      if (!shortcutHeld && !engine.recording) {
+        shortcutHeld = true;
+        toggleDictation(activeView === "notetaker");
+      }
+    } else {
+      toggleDictation(activeView === "notetaker");
+    }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    if (state.shortcutMode === "hold" && shortcutHeld && e.key === state.shortcutKey) {
+      shortcutHeld = false;
+      if (engine.recording) engine.stopRecording();
+    }
+  });
+}
+
+// ---------- Bind UI Controls ----------
+function syncControlsFromState() {
+  $("shortcutModeSelect").value = state.shortcutMode;
+  $("whisperToggle").checked = state.whisperMode;
+  $("whisperGainRow").hidden = !state.whisperMode;
+  $("whisperGainSlider").value = state.whisperGain;
+  $("whisperGainLabel").textContent = `${Number(state.whisperGain).toFixed(1)}×`;
+  $("autoCleanupToggle").checked = state.autoCleanup;
+  $("toneAdaptToggle").checked = state.toneAdapt;
+  $("autoCopyToggle").checked = state.autoCopy;
+  $("settingShortcutKey").value = state.shortcutKey;
+  $("settingRawMic").checked = state.rawMic;
+  $("settingAutoGreeting").checked = state.autoGreeting;
+  $("settingBubbleVisible").checked = state.bubbleVisible;
+  $("flowBubble").hidden = !state.bubbleVisible;
+  $("settingLlmProvider").value = state.llmProvider;
+  $("settingLlmKey").value = state.llmApiKey;
+  updateShortcutHint();
+}
+
+function bindEvents() {
+  $("themeBtn").addEventListener("click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
+  $("enginePill").addEventListener("click", () => {
+    if (engine.initError) {
+      showEngineErrorBanner(engine.initError);
+      toast(engine.initError);
+    } else {
+      switchView("settings");
+      toast($("enginePill").title || "Engine status");
+    }
+  });
+  $("retryEngineBtn").addEventListener("click", () => {
+    showEngineErrorBanner(null);
+    engine.init({ forceSingleThread: engine.safeMode }).catch((err) => showEngineErrorBanner(err.message));
+  });
+  $("safeModeBtn").addEventListener("click", () => {
+    showEngineErrorBanner(null);
+    toast("Restarting voice engine in safe mode…");
+    engine.init({ forceSingleThread: true }).catch((err) => showEngineErrorBanner(err.message));
+  });
+  $("headerRecordBtn").addEventListener("click", () => toggleDictation(false));
+  $("bubbleMicBtn").addEventListener("click", () => toggleDictation(activeView === "notetaker"));
+  $("bubbleCancelBtn").addEventListener("click", () => engine.cancelRecording());
+
+  $("copyEditorBtn").addEventListener("click", () => {
+    const val = $("editorTextarea").value;
+    if (!val) return toast("Nothing to copy yet");
+    navigator.clipboard?.writeText(val).then(() => toast("Copied to clipboard"));
+  });
+  $("clearEditorBtn").addEventListener("click", () => {
+    $("editorTextarea").value = "";
+    lastPipelineResult = null;
+    $("diffCard").hidden = true;
+    $("learnBanner").hidden = true;
+    updateWordCount();
+  });
+
+  $("editorTextarea").addEventListener("input", () => {
+    updateWordCount();
+    // Detect quick manual correction for dictionary learning
+    if (lastCommittedRange) {
+      const val = $("editorTextarea").value;
+      const slice = val.slice(lastCommittedRange.start, lastCommittedRange.end + 12).split(/\n/)[0];
+      const suggestion = detectDictionarySuggestion(lastCommittedRange.text, slice.slice(0, lastCommittedRange.text.length + 6).trim());
+      if (suggestion) {
+        pendingLearn = suggestion;
+        $("learnText").innerHTML = `Learn spelling: replace <strong>"${esc(suggestion.alias)}"</strong> with <strong>"${esc(suggestion.term)}"</strong>?`;
+        $("learnBanner").hidden = false;
+      }
+    }
+  });
+  $("learnAddBtn").addEventListener("click", () => {
+    if (!pendingLearn) return;
+    state.dictionary.unshift({ id: uid("d"), term: pendingLearn.term, alias: pendingLearn.alias, enabled: true });
+    saveState(state);
+    renderDictionary();
+    $("learnBanner").hidden = true;
+    pendingLearn = null;
+    toast("Added to Custom Dictionary");
+  });
+  $("learnDismissBtn").addEventListener("click", () => {
+    $("learnBanner").hidden = true;
+    pendingLearn = null;
+  });
+
+  $("revertRawBtn").addEventListener("click", () => {
+    if (!lastPipelineResult) return;
+    const ed = $("editorTextarea");
+    if (ed.value.includes(lastPipelineResult.cleaned)) {
+      ed.value = ed.value.replace(lastPipelineResult.cleaned, lastPipelineResult.raw);
+    } else {
+      ed.value = lastPipelineResult.raw;
+    }
+    updateWordCount();
+    toast("Reverted to raw transcript");
+  });
+  $("recleanBtn").addEventListener("click", () => {
+    if (!lastPipelineResult) return;
+    const res = processTranscriptLocal(lastPipelineResult.raw, {
+      appId: state.targetApp,
+      dictionary: state.dictionary,
+      snippets: state.snippets,
+      autoCleanup: state.autoCleanup,
+      toneAdapt: state.toneAdapt,
+      autoGreeting: state.autoGreeting,
+    });
+    const ed = $("editorTextarea");
+    if (ed.value.includes(lastPipelineResult.cleaned)) {
+      ed.value = ed.value.replace(lastPipelineResult.cleaned, res.cleaned);
+    }
+    lastPipelineResult = { ...res, lang: lastPipelineResult.lang, appId: state.targetApp };
+    renderDiffCard(lastPipelineResult);
+    updateWordCount();
+    toast("Re-ran Flow cleanup");
+  });
+
+  $("saveWavBtn").addEventListener("click", () => {
+    if (!lastWavBlob) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(lastWavBlob);
+    a.download = `swartype-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-")}.wav`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  $("modelSelect").addEventListener("change", () => {
+    state.model = $("modelSelect").value;
+    engine.selectedModel = state.model;
+    syncLangSelect();
+    saveState(state);
+    updateBubbleMeta();
+  });
+  $("langSelect").addEventListener("change", () => {
+    state.lang = $("langSelect").value;
+    engine.selectedLang = state.lang;
+    saveState(state);
+    updateBubbleMeta();
+  });
+  $("shortcutModeSelect").addEventListener("change", () => {
+    state.shortcutMode = $("shortcutModeSelect").value;
+    saveState(state);
+    updateShortcutHint();
+  });
+  $("whisperToggle").addEventListener("change", () => {
+    state.whisperMode = $("whisperToggle").checked;
+    engine.whisperMode = state.whisperMode;
+    $("whisperGainRow").hidden = !state.whisperMode;
+    saveState(state);
+    updateBubbleMeta();
+  });
+  $("whisperGainSlider").addEventListener("input", () => {
+    state.whisperGain = Number($("whisperGainSlider").value);
+    engine.whisperGain = state.whisperGain;
+    $("whisperGainLabel").textContent = `${state.whisperGain.toFixed(1)}×`;
+    saveState(state);
+  });
+  $("autoCleanupToggle").addEventListener("change", () => {
+    state.autoCleanup = $("autoCleanupToggle").checked;
+    saveState(state);
+  });
+  $("toneAdaptToggle").addEventListener("change", () => {
+    state.toneAdapt = $("toneAdaptToggle").checked;
+    saveState(state);
+  });
+  $("autoCopyToggle").addEventListener("change", () => {
+    state.autoCopy = $("autoCopyToggle").checked;
+    saveState(state);
+  });
+
+  // File drop & pick
+  const dz = $("fileDropzone");
+  const handleFile = async (file) => {
+    if (!file) return;
+    if (lastAudioUrl) URL.revokeObjectURL(lastAudioUrl);
+    lastAudioUrl = URL.createObjectURL(file);
+    try {
+      await engine.transcribeFile(file);
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  $("fileInput").addEventListener("change", (e) => handleFile(e.target.files[0]));
+  dz.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dz.classList.add("dragover");
+  });
+  dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+  dz.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dz.classList.remove("dragover");
+    handleFile(e.dataTransfer.files[0]);
+  });
+
+  // Playback word sync
+  $("wordStream").addEventListener("click", (ev) => {
+    const tok = ev.target.closest(".w-tok.click");
+    if (!tok) return;
+    const pl = $("audioPlayer");
+    pl.currentTime = Number(tok.dataset.t);
+    pl.play().catch(() => {});
+  });
+  $("audioPlayer").addEventListener("timeupdate", () => {
+    const t = $("audioPlayer").currentTime;
+    let cur = null;
+    $("wordStream").querySelectorAll(".w-tok.click").forEach((el) => {
+      el.classList.remove("now");
+      if (Number(el.dataset.t) <= t) cur = el;
+    });
+    if (cur) cur.classList.add("now");
+  });
+
+  // Notetaker events
+  $("newNoteBtn").addEventListener("click", () => {
+    const n = {
+      id: uid("note"),
+      title: `Meeting Note — ${new Date().toLocaleDateString()}`,
+      createdAt: Date.now(),
+      durationSec: 0,
+      lang: "en",
+      speakers: ["You", "Speaker 2"],
+      segments: [],
+      summary: null,
+    };
+    state.notes.unshift(n);
+    activeNoteId = n.id;
+    activeSpeaker = "You";
+    saveState(state);
+    renderNotetaker();
+  });
+  $("noteRecordBtn").addEventListener("click", () => toggleDictation(true));
+  $("noteTitleInput").addEventListener("input", (e) => {
+    const n = getActiveNote();
+    if (n) {
+      n.title = e.target.value;
+      saveState(state);
+      const item = $("notesList").querySelector(`.note-item[data-id="${n.id}"] strong`);
+      if (item) item.textContent = n.title;
+    }
+  });
+  $("addManualSegBtn").addEventListener("click", () => {
+    const inp = $("manualSegInput");
+    const val = inp.value.trim();
+    if (!val) return;
+    commitMeetingSegment(val, "en");
+    inp.value = "";
+  });
+  $("summarizeNoteBtn").addEventListener("click", () => {
+    const n = getActiveNote();
+    if (!n) return;
+    n.summary = summarizeMeetingLocal(n.segments, n.title);
+    saveState(state);
+    renderNotetaker();
+    toast("Generated meeting summary & action items");
+  });
+  $("exportNoteBtn").addEventListener("click", () => {
+    const n = getActiveNote();
+    if (!n) return;
+    const lines = [`# ${n.title}`, ""];
+    if (n.summary) {
+      lines.push(`## Summary`, n.summary.overview, "");
+      if (n.summary.actionItems.length) {
+        lines.push(`## Action Items`, ...n.summary.actionItems.map((a) => `- [ ] **${a.speaker}:** ${a.text}`), "");
+      }
+    }
+    lines.push(`## Transcript`, ...n.segments.map((s) => `**${s.speaker}** (${s.timeLabel}): ${s.text}`));
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${n.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "note"}.md`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  $("deleteNoteBtn").addEventListener("click", () => {
+    if (!activeNoteId) return;
+    state.notes = state.notes.filter((n) => n.id !== activeNoteId);
+    activeNoteId = state.notes[0]?.id || null;
+    saveState(state);
+    renderNotetaker();
+  });
+
+  // Dictionary & Snippets forms
+  $("addDictForm").addEventListener("submit", (e) => {
+    e.preventDefault();
     const term = $("dictTermInput").value.trim();
     const alias = $("dictAliasInput").value.trim();
     if (!term) return;
     state.dictionary.unshift({ id: uid("d"), term, alias, enabled: true });
-    saveState(state);
     $("dictTermInput").value = "";
     $("dictAliasInput").value = "";
-    renderMyWords();
-  });
-  $("dictList").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-del-dict]");
-    if (!btn) return;
-    state.dictionary = state.dictionary.filter((d) => d.id !== btn.dataset.delDict);
     saveState(state);
-    renderMyWords();
+    renderDictionary();
+    toast(`Added "${term}"`);
+  });
+  $("addSnippetForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const trigger = $("snipTriggerInput").value.trim();
+    const category = $("snipCatInput").value.trim() || "Custom";
+    const expansion = $("snipExpansionInput").value.trim();
+    if (!trigger || !expansion) return;
+    state.snippets.unshift({ id: uid("s"), trigger, category, expansion, enabled: true });
+    $("snipTriggerInput").value = "";
+    $("snipCatInput").value = "";
+    $("snipExpansionInput").value = "";
+    saveState(state);
+    renderDictionary();
+    toast(`Saved snippet "${trigger}"`);
+  });
+  $("exportDictBtn").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify({ dictionary: state.dictionary, snippets: state.snippets }, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "swartype-dictionary-snippets.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
 
-  // Languages list
-  $("langSearch").addEventListener("input", renderLangPacks);
-  $("langPackList").addEventListener("click", async (e) => {
-    const dl = e.target.closest("[data-dl-pack]");
-    if (dl) {
-      const m = engine.MODELS[Number(dl.dataset.dlPack)];
-      if (!m) return;
-      dl.disabled = true; dl.textContent = "…";
-      try {
-        await fetchAndCacheModel(m.file, {
-          approxMb: m.mb, decompress: false,
-          onProgress: ({ loaded, total }) => (dl.textContent = `${Math.min(100, Math.round((loaded / (total || m.mb * 1e6)) * 100))}%`),
-        });
-        await refreshOfflineUI(); renderLangPacks();
-      } catch { dl.textContent = "Retry"; dl.disabled = false; }
-      return;
-    }
-    const del = e.target.closest("[data-del-pack]");
-    if (del) { await deleteCachedModel(del.dataset.delPack); await refreshOfflineUI(); renderLangPacks(); return; }
-    const use = e.target.closest("[data-use-pack]");
-    if (use) {
-      state.modelIndex = use.dataset.usePack;
-      state.langMode = use.dataset.useLang;
-      saveState(state);
-      syncLangUI();
-      await closeModal($("langDialog"));
-      showToast(engine.langName(state.langMode));
-    }
+  // Languages filters
+  $("langFilters").querySelectorAll(".filter-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      langFilterGroup = pill.dataset.group;
+      $("langFilters").querySelectorAll(".filter-pill").forEach((p) => p.setAttribute("aria-pressed", String(p === pill)));
+      renderLanguages();
+    });
   });
+  $("langSearchInput").addEventListener("input", renderLanguages);
 
-  // Saved Notes actions
-  $("historySearch").addEventListener("input", renderHistory);
+  // History
+  $("historySearchInput").addEventListener("input", renderHistory);
   $("clearHistoryBtn").addEventListener("click", () => {
-    state.history = []; saveState(state); renderHistory(); showToast("Saved notes cleared");
-  });
-  $("historyList").addEventListener("click", async (e) => {
-    const copy = e.target.closest("[data-copy-hist]");
-    if (copy) {
-      const item = state.history.find((h) => h.id === copy.dataset.copyHist);
-      if (item && (await copyText(item.text))) showToast("Copied!");
-      return;
-    }
-    const open = e.target.closest("[data-open-hist]");
-    if (open) {
-      const item = state.history.find((h) => h.id === open.dataset.openHist);
-      if (item) {
-        spokenRaw = item.raw || item.text;
-        $("noteInput").value = item.text;
-        updateMeta();
-        drawer.close();
-      }
-      return;
-    }
-    const edit = e.target.closest("[data-edit-hist]");
-    if (edit) {
-      editingId = edit.dataset.editHist; renderHistory();
-      document.querySelector(`[data-edit-box="${editingId}"]`)?.focus();
-      return;
-    }
-    const save = e.target.closest("[data-save-edit]");
-    if (save) {
-      const box = document.querySelector(`[data-edit-box="${save.dataset.saveEdit}"]`);
-      const item = state.history.find((h) => h.id === save.dataset.saveEdit);
-      if (item && box) { item.text = box.value.trim(); saveState(state); }
-      editingId = null; renderHistory(); return;
-    }
-    if (e.target.closest("[data-cancel-edit]")) { editingId = null; renderHistory(); return; }
-    const del = e.target.closest("[data-del-hist]");
-    if (del) {
-      state.history = state.history.filter((h) => h.id !== del.dataset.delHist);
-      saveState(state); renderHistory();
-    }
+    state.history = [];
+    saveState(state);
+    renderHistory();
+    toast("History cleared");
   });
 
-  // Escape cancels active listening
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && engine.recording) cancelSpeaking();
+  // Settings
+  $("settingShortcutKey").addEventListener("change", () => {
+    state.shortcutKey = $("settingShortcutKey").value;
+    saveState(state);
+    updateShortcutHint();
   });
-  window.addEventListener("resize", syncThumbs);
+  $("settingRawMic").addEventListener("change", () => {
+    state.rawMic = $("settingRawMic").checked;
+    engine.rawMic = state.rawMic;
+    saveState(state);
+  });
+  $("settingAutoGreeting").addEventListener("change", () => {
+    state.autoGreeting = $("settingAutoGreeting").checked;
+    saveState(state);
+  });
+  $("settingBubbleVisible").addEventListener("change", () => {
+    state.bubbleVisible = $("settingBubbleVisible").checked;
+    $("flowBubble").hidden = !state.bubbleVisible;
+    saveState(state);
+  });
+  $("settingLlmProvider").addEventListener("change", () => {
+    state.llmProvider = $("settingLlmProvider").value;
+    saveState(state);
+  });
+  $("settingLlmKey").addEventListener("input", () => {
+    state.llmApiKey = $("settingLlmKey").value.trim();
+    saveState(state);
+  });
 }
 
-async function boot() {
+// ---------- Boot ----------
+function init() {
   applyTheme(state.theme);
-  $("prefAutoCopy").checked = state.autoCopy;
-  $("prefQuietBoost").checked = state.quietBoost;
-  engine.quietBoost = state.quietBoost;
-  $("micModeLabel").textContent = state.micMode === "hold" ? "Hold" : "Tap";
-
-  $("sampleChips").innerHTML = SAMPLE_NOTES.map(
-    (s) => `<button type="button" class="sample-chip" data-sample="${esc(s.id)}">${esc(s.label)}</button>`
-  ).join("");
-
-  renderProUI();
-  renderMyWords();
-  syncLangUI();
-  syncTextModeUI();
-  updateMeta();
+  setupTabs();
+  renderAppSwitcher();
+  renderSamplePills();
+  syncControlsFromState();
+  renderNotetaker();
+  renderDictionary();
   renderHistory();
+  renderDiagnostics();
+  setupDraggableBubble();
+  setupGuideDialog();
+  setupShortcuts();
+  bindEvents();
+  updateWordCount();
 
-  const drawer = setupDrawer();
-  bindEvents(drawer);
-
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-
-  requestAnimationFrame(syncThumbs);
-  document.fonts?.ready?.then(syncThumbs);
-
-  await refreshOfflineUI();
-  engine.init();
+  engine.init().catch((err) => {
+    console.error("Voice engine init failed:", err);
+    showEngineErrorBanner(err.message || "Failed to initialize voice engine.");
+    setEngineStatus("Engine error", "error");
+  });
 }
 
-boot();
+init();
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

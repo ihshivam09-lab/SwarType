@@ -1,15 +1,20 @@
-# SwarType
+<p align="center">
+  <img src="public/assets/swartype-logo.jpg" alt="SwarType Logo" width="128" />
+</p>
 
-Simple, everyday, **100% offline** voice-to-text notepad for English, Hindi, Hinglish, and 75+ languages.
+<h1 align="center">SwarType</h1>
+
+<p align="center">
+  Multilingual on-device Speech-to-Text dictation studio with 75+ languages, auto-cleanup, tone adaptation, custom dictionary, voice snippets, and meeting notetaker.
+</p>
 
 ## Features
 
-- **100% Offline Voice-to-Text**: Runs right on your device with no API keys or internet required after a one-tap language download.
-- **Auto, Hindi, English & Hinglish**: Quick top-bar language switcher with 75+ languages available via the `+` picker.
-- **Two Simple Modes**: **Raw** (exact words spoken) and **Clean** (gently removes filler words like `"umm"`, `"uh"`, `"matlab"` and adds natural punctuation).
-- **Warm Everyday Notepad**: `#FAF9F6` off-white canvas, `#FFFFFF` card, comfortable `19px` typography, one-tap Dark Mode, live gray words turning crisp dark once settled, and a friendly blue **Tap / Hold to speak** pill.
-- **Saved Notes & Pro Ready**: Slide-over Saved Notes drawer (search, open, copy, edit, delete, swipe-to-delete) and a clean Pro modal (`15 min / day` free vs. unlimited offline use + custom word spellings) ready for **Razorpay** or **Google Play Billing**.
-- **Web & Android APK Ready**: Preconfigured PWA (`manifest.json`, `sw.js`) and Capacitor config (`capacitor.config.json` → `dist/`).
+- **On-Device Multilingual Speech**: Supports 37 language packs / 75+ languages & script variants including Hindi, English, Hinglish, Marathi, Urdu, Gujarati, Bengali, Punjabi, Tamil, Telugu, Kannada, Malayalam, Spanish, Arabic, Chinese, Japanese, Korean, and more.
+- **Universal Dictation Studio**: Target app context switcher for Gmail, WhatsApp, Notion, Google Docs, VS Code / Cursor, and ChatGPT with cursor-aware insertion, auto-copy to clipboard, and a draggable Floating Bubble.
+- **Auto-Cleanup & Formatting**: Removes English and Hindi/Hinglish filler words, resolves self-corrections, handles spoken punctuation commands, and shows a Before / After diff card.
+- **Custom Dictionary & Voice Snippets**: Learn unique names, acronyms, and spellings, and expand short trigger phrases into templates or links.
+- **Meeting Notetaker & File Transcription**: Bot-free meeting notes with speaker chips, local summaries & action items, `.md` export, and drag-and-drop audio/video transcription.
 
 ## Quick Start
 
@@ -19,11 +24,10 @@ npm start
 
 Open `http://localhost:4173`.
 
-## Build & Android APK (Capacitor)
+## Build & Deploy
 
 ```bash
 npm run build
-npx @capacitor/cli add android
-npx @capacitor/cli sync android
-npx @capacitor/cli open android
 ```
+
+Static output is generated in `dist/` (also ready for Capacitor Android via `capacitor.config.json`).

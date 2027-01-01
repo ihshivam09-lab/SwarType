@@ -1,5 +1,5 @@
 // SwarType Service Worker — cleans old caches and ensures COOP/COEP headers for fast multi-threaded audio.
-const SHELL_CACHE = "swartype-shell-v11";
+const SHELL_CACHE = "swartype-shell-v12";
 
 function withIsolation(res) {
   if (!res || res.status === 0 || res.type === "opaque") return res;

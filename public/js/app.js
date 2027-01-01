@@ -894,7 +894,6 @@ function renderHistory() {
 
 // ---------- Diagnostics ----------
 function renderDiagnostics(info) {
-  const sha = info?.sha256 || engine.runtime?.sourceSha256 || "—";
   const threads = info?.threads || engine.actualThreads || 1;
   const iso = Boolean(self.crossOriginIsolated);
   const loadedCount = Object.keys(engine.loaded).length;
@@ -903,10 +902,6 @@ function renderDiagnostics(info) {
     <div class="stat-card"><span>WASM Threads</span><strong>${threads}</strong></div>
     <div class="stat-card"><span>Model Packs</span><strong>${engine.MODELS.length || 37}</strong></div>
     <div class="stat-card"><span>Loaded in RAM</span><strong>${loadedCount}</strong></div>
-    <div class="stat-card" style="grid-column:1 / -1">
-      <span>Engine build fingerprint</span>
-      <strong style="font-family:var(--font-mono);font-size:13px;margin-top:6px;word-break:break-all">${esc(sha)}</strong>
-    </div>
   `;
 }
 

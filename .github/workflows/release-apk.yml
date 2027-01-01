@@ -4,12 +4,13 @@ on:
   push:
     tags:
       - "v*"
+      - "swar-type"
   workflow_dispatch:
     inputs:
       tag:
         description: "Existing Git tag to publish the signed APK release on"
         required: true
-        default: "v2.0.0"
+        default: "swar-type"
 
 permissions:
   contents: write
@@ -37,7 +38,7 @@ jobs:
             TAG="$REF_NAME"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "asset=Swar-Type-${TAG}.apk" >> "$GITHUB_OUTPUT"
+          echo "asset=Swar-Type.apk" >> "$GITHUB_OUTPUT"
           echo "Release tag: $TAG"
 
       - name: Setup Node.js
@@ -133,36 +134,38 @@ jobs:
           APK_SIZE: ${{ steps.apk.outputs.size }}
         run: |
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          ## Swar Type ${RELEASE_TAG} — Signed Android APK
+          ## Swar Type
 
-          Official signed Android release build of **Swar Type** (\`com.swartype.app\`, Android API 35).
+          Signed Android APK for **Swar Type** (\`com.swartype.app\`, Android API 35).
 
-          ### Highlights
-          - Soft **Sky-Blue & Pure White** UI redesign with friendly 3D voice mascot and 3-step onboarding
-          - Updated **Swar Type** app icon (adaptive + legacy mipmap icons) and sky-blue splash screen
-          - System-wide **Floating Mic Bubble** (\`SYSTEM_ALERT_WINDOW\`) and **Auto-Paste** (\`AccessibilityService\`) with 2-toggle setup in Settings
-          - Native APK model loader configured to stream speech models over HTTPS
-          - Companion web app live at [swartype.vercel.app](https://swartype.vercel.app/)
+          ### Features
+          - System-wide **Floating Mic Bubble** (\`SYSTEM_ALERT_WINDOW\`) and **Auto-Paste** (\`AccessibilityService\`) over WhatsApp, Gmail, Chrome, and any app
+          - Soft **Sky-Blue & Pure White** UI with 3D voice mascot and 3-step onboarding
+          - Updated **Swar Type** app icon and sky-blue splash screen
+          - Live companion web app: [swartype.vercel.app](https://swartype.vercel.app/)
 
           ### File Verification
           - **Asset:** \`${ASSET_NAME}\` (${APK_SIZE})
+          - **Version Name:** \`Swar Type\`
           - **Signature:** APK Signature Scheme v1 + v2 (\`CN=Swar Type, O=SwarType, C=IN\`)
           - **SHA-256:** \`${APK_SHA256}\`
 
           ### Install on Android
           1. Download \`${ASSET_NAME}\` below.
-          2. Open the downloaded file and allow installing from your browser/files app if prompted.
-          3. Launch **Swar Type**, grant Microphone access, and optionally enable the **Floating Bubble** and **Auto-Paste** toggles in **Settings**.
+          2. Because this app includes system-wide **Auto-Paste (AccessibilityService)**, Google Play Protect may block sideload installation from your browser/Files app. If blocked, temporarily open **Play Store → Profile → Play Protect → Settings (⚙)**, turn off **Scan apps with Play Protect**, install \`${ASSET_NAME}\`, and turn Play Protect right back ON afterward.
+          3. On Android 13+, to enable Auto-Paste in Settings: **App info → Swar Type → ⋮ → Allow restricted settings**, then turn on **Floating Bubble** and **Auto-Paste** inside **Swar Type → Settings**.
           EOF
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "release-out/${ASSET_NAME}" --clobber
             gh release edit "$RELEASE_TAG" \
-              --title "Swar Type ${RELEASE_TAG} — Signed Android APK" \
+              --title "Swar Type" \
+              --latest \
               --notes-file "$RUNNER_TEMP/release-notes.md"
           else
             gh release create "$RELEASE_TAG" "release-out/${ASSET_NAME}" \
               --verify-tag \
-              --title "Swar Type ${RELEASE_TAG} — Signed Android APK" \
+              --latest \
+              --title "Swar Type" \
               --notes-file "$RUNNER_TEMP/release-notes.md"
           fi

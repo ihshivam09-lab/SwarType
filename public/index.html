@@ -2,570 +2,418 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SwarType — Voice Dictation Studio</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Swar Type — Speak Naturally, Type Anywhere</title>
+  <meta name="description" content="Swar Type is a friendly offline voice-to-text app. Speak in Hindi, English, or 75+ languages and get clean, ready-to-copy text.">
+  <meta name="theme-color" content="#DCEBFF">
+  <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/jpeg" href="/assets/swartype-logo.jpg">
   <link rel="apple-touch-icon" href="/assets/swartype-logo.jpg">
-  <meta name="description" content="SwarType — Multilingual speech-to-text, auto-cleanup, tone adaptation, custom dictionary, voice snippets, and meeting notetaker running locally on your device.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="preload" as="image" href="/assets/mascot-pal.webp">
+  <link rel="preload" as="image" href="/assets/mascot-notes.webp">
+  <link rel="preload" as="image" href="/assets/mascot-ready.webp">
+  <link rel="preload" as="image" href="/assets/mascot-listen.webp">
   <link rel="stylesheet" href="/css/styles.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="brand">
-        <div class="brand-mark">
-          <img src="/assets/swartype-logo.jpg" alt="SwarType logo">
-        </div>
-        <div>
-          SwarType
-          <span class="brand-sub">On-Device · 75+ Languages</span>
-        </div>
-      </div>
-
-      <div class="nav-tabs" role="tablist" aria-label="Workspace sections">
-        <button type="button" class="nav-tab" role="tab" id="tab-dictate" data-view="dictate" aria-selected="true">Dictate</button>
-        <button type="button" class="nav-tab" role="tab" id="tab-notetaker" data-view="notetaker" aria-selected="false">Notetaker</button>
-        <button type="button" class="nav-tab" role="tab" id="tab-dictionary" data-view="dictionary" aria-selected="false">Dictionary &amp; Snippets</button>
-        <button type="button" class="nav-tab" role="tab" id="tab-languages" data-view="languages" aria-selected="false">Languages</button>
-        <button type="button" class="nav-tab" role="tab" id="tab-history" data-view="history" aria-selected="false">History</button>
-        <button type="button" class="nav-tab" role="tab" id="tab-settings" data-view="settings" aria-selected="false">Settings</button>
-      </div>
-
-      <div class="topbar-actions">
-        <button type="button" class="engine-pill" id="enginePill" data-state="loading" title="Tap for engine status &amp; diagnostics">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span class="engine-text" id="engineStatusText">Loading…</span>
+  <!-- 3-Step Clean Onboarding Flow (First Launch) -->
+  <section class="onboarding" id="onboardingOverlay" hidden aria-label="Welcome to Swar Type">
+    <div class="onboard-card">
+      <div class="onboard-top">
+        <button type="button" class="circle-btn" id="onboardBackBtn" aria-label="Previous slide">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
         </button>
-        <button type="button" class="icon-btn" id="openGuideBtn" aria-label="How SwarType works" title="How SwarType works">?</button>
-        <button type="button" class="icon-btn" id="themeBtn" aria-label="Toggle dark mode" aria-pressed="false" title="Toggle theme">◐</button>
+        <div class="onboard-progress" aria-hidden="true">
+          <div class="onboard-progress-fill" id="onboardProgressFill"></div>
+        </div>
+        <div style="width:40px" aria-hidden="true"></div>
+      </div>
+
+      <div class="onboard-art-wrap">
+        <img class="onboard-art" id="onboardArt" src="/assets/mascot-pal.webp" alt="Friendly blue voice mascot">
+      </div>
+
+      <div class="onboard-copy">
+        <h1 id="onboardTitle">Meet your voice pal</h1>
+        <p id="onboardDesc">Speak naturally, type anywhere offline. Clean text appears in seconds.</p>
+      </div>
+
+      <div class="onboard-actions">
+        <button type="button" class="cta-btn" id="onboardNextBtn">
+          <span id="onboardNextLabel">Continue</span>
+          <span class="chev" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+          </span>
+        </button>
+        <button type="button" class="skip-link" id="onboardSkipBtn">Skip</button>
       </div>
     </div>
-  </header>
+  </section>
 
-  <main class="shell">
-    <div id="engineErrorBanner" class="error-banner" hidden role="alert">
-      <div class="error-banner-body">
-        <strong>Voice Engine Issue</strong>
-        <span id="engineErrorText">Could not initialize speech engine.</span>
+  <!-- Main App Shell -->
+  <main class="app-shell">
+    <div id="errorBanner" class="status-banner" hidden role="alert">
+      <div>
+        <strong>Voice helper paused</strong>
+        <span id="errorBannerText">Could not start right now.</span>
       </div>
-      <div class="error-banner-actions">
-        <button type="button" class="btn btn-sm btn-primary" id="retryEngineBtn">Retry</button>
-        <button type="button" class="btn btn-sm" id="safeModeBtn">Safe mode (1 thread)</button>
-      </div>
-    </div>
-
-    <div id="downloadBar" class="download-bar" hidden>
-      <span id="downloadLabel">Downloading model…</span>
-      <progress id="downloadProgress" value="0" max="100"></progress>
-    </div>
-
-    <div id="androidSetupBanner" class="card" hidden style="margin-bottom:14px">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-        <strong style="font-size:14.5px">Enable System-Wide Voice Typing</strong>
-        <button type="button" class="btn btn-sm" id="dismissAndroidSetupBtn">Hide</button>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button type="button" class="btn btn-sm btn-primary" id="bannerOverlayBtn">1. Allow Floating Bubble</button>
-        <button type="button" class="btn btn-sm btn-primary" id="bannerAutoTypeBtn">2. Enable Auto-Type</button>
+      <div class="row-inline">
+        <button type="button" class="soft-btn" id="retryBtn">Try again</button>
+        <button type="button" class="white-btn" id="safeRetryBtn">Safe mode</button>
       </div>
     </div>
 
-    <!-- DICTATE VIEW -->
-    <section role="tabpanel" id="view-dictate" aria-labelledby="tab-dictate" tabindex="0">
-      <div class="panel-inner">
-        <div class="section-head">
-          <div>
-            <h1 class="serif-title">Speak naturally, write effortlessly.</h1>
-            <p class="section-desc">On-device speech recognition with filler removal, self-corrections, custom dictionary, voice snippets, and tone adaptation.</p>
+    <div id="downloadCard" class="download-card" hidden>
+      <span id="downloadText">Getting your language ready…</span>
+      <progress id="downloadBar" value="0" max="100"></progress>
+    </div>
+
+    <!-- SCREEN 1: HOME (Main Dictation Hub) -->
+    <section class="screen" id="screen-home" role="tabpanel" aria-labelledby="nav-home">
+      <header class="home-header">
+        <div>
+          <h1 class="greeting-title" id="greetingTitle">Good afternoon</h1>
+          <p class="greeting-date" id="greetingDate">Ready to type</p>
+        </div>
+        <div class="streak-pill" id="wordsBadge" title="Total words spoken">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2c.6 4.2-1.8 6.4-3.3 8.1A5.9 5.9 0 0 0 7 14.3 5 5 0 0 0 12 19a5 5 0 0 0 5-5c0-2.6-1.4-4.7-2.6-6.2-.4 1.3-1.1 2.1-2.1 2.5C13.6 7.9 13.7 4.7 12 2Z"/></svg>
+          <span id="wordsBadgeCount">0 words</span>
+        </div>
+      </header>
+
+      <div class="home-top-grid">
+        <!-- Mascot Hero Card -->
+        <div class="hero-card" id="homeHeroCard">
+          <div class="hero-top">
+            <div class="mascot-name">
+              <span class="ready-dot" id="readyDot" data-state="loading" aria-hidden="true"></span>
+              <span>Swar</span>
+            </div>
+            <img class="hero-brand-mini" src="/assets/swartype-logo.jpg" alt="Swar Type">
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button type="button" class="btn btn-sm" id="copyEditorBtn">Copy text</button>
-            <button type="button" class="btn btn-sm" id="clearEditorBtn">Clear</button>
-            <button type="button" class="btn btn-primary btn-sm" id="headerRecordBtn">Start dictation</button>
+
+          <div class="hero-stage">
+            <div class="speech-bubble" id="heroBubble">I am ready to listen! Tap below to speak.</div>
+            <img class="hero-mascot" src="/assets/mascot-listen.webp" alt="Swar voice buddy ready to listen">
+          </div>
+
+          <div class="hero-pills">
+            <button type="button" class="mini-status-card" id="heroLangCard" aria-label="Change language">
+              <span class="mini-label">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                Language
+              </span>
+              <span class="mini-value" id="heroLangValue">Auto</span>
+            </button>
+            <button type="button" class="mini-status-card" id="heroModeCard" aria-label="Change writing mode">
+              <span class="mini-label">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+                Mode
+              </span>
+              <span class="mini-value" id="heroModeValue">Clean</span>
+            </button>
           </div>
         </div>
 
-        <div class="app-switcher" id="appSwitcher" aria-label="Target app tone and context"></div>
-
-        <div class="dictate-grid">
-          <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
-            <div class="composer-card" id="composerCard" data-app="gmail">
-              <div class="composer-chrome">
-                <div class="chrome-left">
-                  <span class="app-badge" id="composerAppName">Gmail</span>
-                  <span class="tone-tag" id="composerToneTag">Professional</span>
-                </div>
-                <div class="chrome-actions">
-                  <span id="composerHint" style="font-size:12px;color:var(--muted)"></span>
-                </div>
-              </div>
-
-              <div class="email-meta" id="emailMeta">
-                <div class="email-row">
-                  <span>To</span>
-                  <input type="text" id="emailTo" value="team@company.com" aria-label="Email recipient">
-                </div>
-                <div class="email-row">
-                  <span>Subject</span>
-                  <input type="text" id="emailSubject" value="Quick sync update" aria-label="Email subject">
-                </div>
-              </div>
-
-              <div class="wa-thread" id="waThread" hidden>
-                <div class="wa-msg in">Hey! Are we still meeting today?</div>
-                <div class="wa-msg out">Checking my schedule — dictating a quick reply with SwarType.</div>
-              </div>
-
-              <textarea
-                id="editorTextarea"
-                class="editor-textarea"
-                placeholder="Click here and hold Alt (or press the Flow Bubble) to start dictating directly at your cursor…"
-                aria-label="Dictation target text box"
-              ></textarea>
-
-              <div class="live-strip" id="liveStrip" hidden>
-                <span class="status-dot" style="background:var(--accent)"></span>
-                <span><span class="open-text" id="liveOpen"></span> <span class="tail-text" id="liveTail"></span></span>
-              </div>
-
-              <div class="composer-footer">
-                <div class="shortcut-hint" id="shortcutHint">
-                  Hold <kbd>Alt</kbd> to talk · Release to insert · <kbd>Esc</kbd> to cancel
-                </div>
-                <div style="display:flex;align-items:center;gap:12px">
-                  <span id="wordCountLabel">0 words</span>
-                  <button type="button" class="btn btn-sm" id="saveWavBtn" hidden>Save WAV</button>
-                </div>
+        <!-- Live Notepad & Primary CTA -->
+        <div class="notepad-wrap">
+          <div class="notepad-card" id="homeNotepadCard">
+            <div class="notepad-head">
+              <span class="notepad-title">Live notepad</span>
+              <div class="notepad-actions">
+                <button type="button" class="soft-btn" id="homeCopyBtn">Copy</button>
+                <button type="button" class="white-btn" id="homeClearBtn">Clear</button>
               </div>
             </div>
-
-            <div class="learn-banner" id="learnBanner" hidden>
-              <span id="learnText"></span>
-              <div style="display:flex;gap:6px">
-                <button type="button" class="btn btn-primary btn-sm" id="learnAddBtn">Add to dictionary</button>
-                <button type="button" class="btn btn-ghost btn-sm" id="learnDismissBtn">Dismiss</button>
-              </div>
-            </div>
-
-            <div class="diff-card" id="diffCard" hidden>
-              <div class="diff-head">
-                <div class="diff-badges" id="diffBadges"></div>
-                <div style="display:flex;gap:6px">
-                  <button type="button" class="btn btn-sm" id="revertRawBtn">Use raw transcript</button>
-                  <button type="button" class="btn btn-sm" id="recleanBtn">Re-run cleanup</button>
-                </div>
-              </div>
-              <div class="diff-cols">
-                <div class="diff-box">
-                  <span class="diff-box-label">Raw transcript</span>
-                  <div id="diffRaw"></div>
-                </div>
-                <div class="diff-box">
-                  <span class="diff-box-label" id="diffCleanLabel">SwarType cleaned</span>
-                  <div id="diffClean"></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="sample-row">
-              <span class="sample-label">Try cleanup, self-correction &amp; tone pipeline (no mic needed):</span>
-              <div class="sample-pills" id="samplePills"></div>
-            </div>
-
-            <div id="audioPlayerWrap" class="card" hidden>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
-                <strong style="font-size:13px">Playback &amp; Word Timestamps</strong>
-                <small id="fileRtfLabel" style="color:var(--muted)"></small>
-              </div>
-              <audio id="audioPlayer" controls style="width:100%"></audio>
-              <div class="word-stream" id="wordStream"></div>
+            <textarea
+              id="homeTextarea"
+              class="notepad-input"
+              placeholder="Your spoken words will appear right here…"
+              aria-label="Live spoken text notepad"
+            ></textarea>
+            <div class="live-preview-text" id="homeLivePreview" hidden></div>
+            <div class="notepad-foot">
+              <span id="homeWordCount">0 words</span>
+              <button type="button" class="link-btn" id="saveNoteFromHomeBtn" hidden>Save note</button>
             </div>
           </div>
 
-          <aside class="rail" aria-label="Voice controls">
-            <div class="rail-card">
-              <h2 class="rail-title">Voice &amp; Language</h2>
-              <div class="pebble-row">
-                <div class="pebble-label">
-                  <strong>Model pack</strong>
-                  <small>Auto-detects language</small>
-                </div>
-                <select id="modelSelect" class="pebble-select" aria-label="Speech model pack">
-                  <option value="auto">Auto-detect</option>
-                </select>
-              </div>
+          <button type="button" class="cta-btn" id="homeStartBtn">
+            <span id="homeStartLabel">Start speaking</span>
+            <span class="chev" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+            </span>
+          </button>
+          <p class="cta-helper" id="homeStatusLine">Getting ready…</p>
+        </div>
+      </div>
 
-              <div class="pebble-row" id="langSelectRow" hidden>
-                <div class="pebble-label">
-                  <strong>Language</strong>
-                  <small>Script / dialect</small>
-                </div>
-                <select id="langSelect" class="pebble-select" aria-label="Specific language"></select>
-              </div>
+      <!-- Today's Notes Section -->
+      <div class="section-row">
+        <h2>Today's notes</h2>
+        <button type="button" class="link-btn" id="viewAllNotesBtn">View all →</button>
+      </div>
+      <div class="notes-stack" id="todayNotesList"></div>
+    </section>
 
-              <div class="pebble-row">
-                <div class="pebble-label">
-                  <strong>Mode</strong>
-                  <small id="modeSubLabel">Hold key or click</small>
-                </div>
-                <select id="shortcutModeSelect" class="pebble-select" aria-label="Dictation mode">
-                  <option value="hold">Push to talk</option>
-                  <option value="toggle">Hands-free</option>
-                </select>
-              </div>
+    <!-- SCREEN 2: ACTIVE LISTENING / SPEAK -->
+    <section class="screen" id="screen-speak" role="tabpanel" aria-labelledby="nav-speak" hidden>
+      <div class="speak-layout">
+        <div class="sub-header">
+          <button type="button" class="circle-btn" id="speakBackBtn" aria-label="Back to Home">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <h1>Speak</h1>
+          <div style="width:40px" aria-hidden="true"></div>
+        </div>
+        <p class="speak-subtitle" id="speakSubtitle" style="margin-top:6px">Swar is ready to listen!</p>
 
-              <div class="pebble-row">
-                <div class="pebble-label">
-                  <strong>Whisper mode</strong>
-                  <small>Boosts quiet voice</small>
-                </div>
-                <label class="switch">
-                  <input type="checkbox" id="whisperToggle">
-                  <span class="switch-track"></span>
-                </label>
-              </div>
+        <div class="speak-stage" id="speakStage" style="margin-top:16px">
+          <div class="speak-mascot-wrap">
+            <img class="speak-mascot" src="/assets/mascot-listen.webp" alt="Swar listening attentively">
+          </div>
 
-              <div class="pebble-row" id="whisperGainRow" hidden style="flex-direction:column;align-items:stretch;gap:6px">
-                <div style="display:flex;justify-content:space-between;font-size:12px">
-                  <span>Pre-gain boost</span>
-                  <strong id="whisperGainLabel">2.4×</strong>
-                </div>
-                <input type="range" id="whisperGainSlider" min="1.2" max="4.0" step="0.2" value="2.4" style="accent-color:var(--accent)">
+          <div class="speak-card">
+            <div>
+              <h2 class="speak-card-title">How should we write it?</h2>
+              <div class="pill-group" id="formatPills" style="margin-top:12px">
+                <button type="button" class="format-pill" data-mode="clean" aria-pressed="true">Clean</button>
+                <button type="button" class="format-pill" data-mode="raw" aria-pressed="false">Raw</button>
+                <button type="button" class="format-pill" data-mode="message" aria-pressed="false">Message</button>
+                <button type="button" class="format-pill" data-mode="list" aria-pressed="false">List</button>
               </div>
             </div>
 
-            <div class="rail-card">
-              <h2 class="rail-title">Flow Cleanup</h2>
-              <div class="pebble-row">
-                <div class="pebble-label">
-                  <strong>Auto-cleanup</strong>
-                  <small>Fillers &amp; corrections</small>
-                </div>
-                <label class="switch">
-                  <input type="checkbox" id="autoCleanupToggle" checked>
-                  <span class="switch-track"></span>
-                </label>
-              </div>
-              <div class="pebble-row">
-                <div class="pebble-label">
-                  <strong>Tone adaptation</strong>
-                  <small>Matches target app</small>
-                </div>
-                <label class="switch">
-                  <input type="checkbox" id="toneAdaptToggle" checked>
-                  <span class="switch-track"></span>
-                </label>
-              </div>
-              <div class="pebble-row">
-                <div class="pebble-label">
-                  <strong>Auto-copy output</strong>
-                  <small>Ready for Ctrl/Cmd+V</small>
-                </div>
-                <label class="switch">
-                  <input type="checkbox" id="autoCopyToggle" checked>
-                  <span class="switch-track"></span>
-                </label>
-              </div>
+            <div class="wave-box" id="waveBox" aria-hidden="true"></div>
+
+            <div class="speak-transcript" id="speakTranscript">Tap Start speaking and talk at your normal pace.</div>
+
+            <div class="lang-row" id="quickLangRow">
+              <button type="button" class="lang-chip" data-lang="auto" aria-pressed="true">Auto</button>
+              <button type="button" class="lang-chip" data-lang="en" aria-pressed="false">English</button>
+              <button type="button" class="lang-chip" data-lang="hi" aria-pressed="false">Hindi</button>
+              <button type="button" class="lang-chip" id="moreLangsBtn">More…</button>
             </div>
 
-            <div class="rail-card" id="lidCard" hidden>
-              <h2 class="rail-title">Language Detection</h2>
-              <div class="lid-bars" id="lidBars"></div>
-              <small id="lidSummary" style="color:var(--muted);font-size:11.5px"></small>
-            </div>
+            <button type="button" class="cta-btn" id="speakActionBtn">
+              <span id="speakActionLabel">Start speaking</span>
+              <span class="chev" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+              </span>
+            </button>
+            <button type="button" class="skip-link" id="speakCancelBtn" hidden>Cancel</button>
+          </div>
+        </div>
 
-            <div class="rail-card">
-              <h2 class="rail-title">Transcribe File</h2>
-              <label class="dropzone" id="fileDropzone">
-                <strong>Drop audio or video</strong>
-                <span>WAV, MP3, M4A, MP4, WebM</span>
-                <input type="file" id="fileInput" accept="audio/*,video/*">
-              </label>
-            </div>
-          </aside>
+        <div class="demo-strip" style="margin-top:14px">
+          <button type="button" class="demo-pill" data-demo="0">Try: Email cleanup</button>
+          <button type="button" class="demo-pill" data-demo="1">Try: Hinglish chat</button>
+          <button type="button" class="demo-pill" data-demo="2">Try: Quick list</button>
         </div>
       </div>
     </section>
 
-    <!-- NOTETAKER VIEW -->
-    <section role="tabpanel" id="view-notetaker" aria-labelledby="tab-notetaker" hidden="until-found">
-      <div class="panel-inner">
-        <div class="section-head">
-          <div>
-            <h1 class="serif-title">Flow Notetaker</h1>
-            <p class="section-desc">Bot-free meeting capture with live speaker tagging, clickable timestamps, extractive or LLM summaries, and action items.</p>
+    <!-- SCREEN 3: NOTES (Voice Notes, Meetings, Words & Shortcuts) -->
+    <section class="screen" id="screen-notes" role="tabpanel" aria-labelledby="nav-notes" hidden>
+      <div class="sub-header">
+        <div style="width:40px" aria-hidden="true"></div>
+        <h1>Notes</h1>
+        <div style="width:40px" aria-hidden="true"></div>
+      </div>
+
+      <div class="sub-tabs" role="tablist" aria-label="Notes sections">
+        <button type="button" class="sub-tab" data-sub="history" aria-selected="true">Voice notes</button>
+        <button type="button" class="sub-tab" data-sub="meetings" aria-selected="false">Meetings</button>
+        <button type="button" class="sub-tab" data-sub="words" aria-selected="false">Words &amp; shortcuts</button>
+      </div>
+
+      <!-- Voice Notes Sub-panel -->
+      <div id="sub-history" class="screen" style="gap:12px">
+        <div class="row-inline">
+          <input type="search" class="field-input" id="notesSearch" placeholder="Search your notes…" style="flex:1">
+          <button type="button" class="white-btn danger-btn" id="clearHistoryBtn">Clear</button>
+        </div>
+        <div class="notes-stack" id="allNotesList"></div>
+      </div>
+
+      <!-- Meetings Sub-panel -->
+      <div id="sub-meetings" class="screen" style="gap:12px" hidden>
+        <div class="panel-card">
+          <div class="row-inline" style="justify-content:space-between">
+            <h3 id="meetingTitleDisplay">Meeting notes</h3>
+            <div class="row-inline">
+              <button type="button" class="soft-btn" id="newMeetingBtn">+ New</button>
+              <button type="button" class="white-btn" id="meetingRecordBtn">Record</button>
+              <button type="button" class="soft-btn" id="summarizeMeetingBtn">Summary</button>
+            </div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button type="button" class="btn btn-sm" id="newNoteBtn">+ New note</button>
-            <button type="button" class="btn btn-accent btn-sm" id="noteRecordBtn">Start recording</button>
-          </div>
+          <input type="text" class="field-input" id="meetingTitleInput" placeholder="Meeting title">
+          <div class="row-inline" id="meetingSpeakers"></div>
+          <div id="meetingSummaryBox" class="download-card" style="background:var(--blue-soft)" hidden></div>
+          <div class="notes-stack" id="meetingSegments"></div>
+        </div>
+      </div>
+
+      <!-- Words & Shortcuts Sub-panel -->
+      <div id="sub-words" class="screen" style="gap:14px" hidden>
+        <div class="panel-card">
+          <h3>Custom words</h3>
+          <p class="panel-card-desc">Add names or terms so Swar Type always spells them right.</p>
+          <form id="dictForm" class="row-inline">
+            <input type="text" class="field-input" id="dictTerm" placeholder="Right spelling (e.g. Swar Type)" required style="flex:1;min-width:140px">
+            <input type="text" class="field-input" id="dictAlias" placeholder="Often heard as" style="flex:1;min-width:120px">
+            <button type="submit" class="soft-btn">Add</button>
+          </form>
+          <div class="notes-stack" id="dictItems"></div>
         </div>
 
-        <div class="notetaker-grid">
-          <div class="notes-list" id="notesList"></div>
-          <div class="note-editor-card" id="noteEditorCard">
-            <div style="display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap">
-              <input type="text" class="note-title-input" id="noteTitleInput" aria-label="Meeting note title" placeholder="Meeting title">
-              <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <button type="button" class="btn btn-primary btn-sm" id="summarizeNoteBtn">Generate summary</button>
-                <button type="button" class="btn btn-sm" id="exportNoteBtn">Export .md</button>
-                <button type="button" class="btn btn-danger btn-sm" id="deleteNoteBtn">Delete</button>
-              </div>
-            </div>
-
-            <div class="speaker-strip" id="speakerStrip"></div>
-
-            <div id="noteSummaryWrap" class="summary-box" hidden></div>
-
-            <div class="segment-list" id="segmentList"></div>
-
-            <div class="form-row" style="padding-top:6px;border-top:1px solid var(--line)">
-              <input type="text" class="input" id="manualSegInput" placeholder="Add a manual transcript note for the active speaker…" style="flex:1">
-              <button type="button" class="btn btn-sm" id="addManualSegBtn">Add turn</button>
-            </div>
-          </div>
+        <div class="panel-card">
+          <h3>Voice shortcuts</h3>
+          <p class="panel-card-desc">Say a short phrase and turn it into a full message or link.</p>
+          <form id="snipForm" style="display:flex;flex-direction:column;gap:8px">
+            <input type="text" class="field-input" id="snipTrigger" placeholder="Short phrase (e.g. my calendar link)" required>
+            <textarea class="field-textarea" id="snipExpand" rows="2" placeholder="Full text or link…" required></textarea>
+            <button type="submit" class="soft-btn" style="align-self:flex-start">Save shortcut</button>
+          </form>
+          <div class="notes-stack" id="snipItems"></div>
         </div>
       </div>
     </section>
 
-    <!-- DICTIONARY & SNIPPETS VIEW -->
-    <section role="tabpanel" id="view-dictionary" aria-labelledby="tab-dictionary" hidden="until-found">
-      <div class="panel-inner">
-        <div class="section-head">
-          <div>
-            <h1 class="serif-title">Dictionary &amp; Voice Snippets</h1>
-            <p class="section-desc">Teach SwarType unique names, acronyms, and spellings—and expand short spoken triggers into templates, links, or prompts.</p>
+    <!-- SCREEN 4: SETTINGS -->
+    <section class="screen" id="screen-settings" role="tabpanel" aria-labelledby="nav-settings" hidden>
+      <div class="sub-header">
+        <div style="width:40px" aria-hidden="true"></div>
+        <h1>Settings</h1>
+        <div style="width:40px" aria-hidden="true"></div>
+      </div>
+
+      <!-- 2-Toggle Android System-Wide Floating Bubble & Auto-Paste Card -->
+      <div class="panel-card">
+        <h3>Floating bubble &amp; auto-paste</h3>
+        <p class="panel-card-desc">Use the draggable blue mic bubble over WhatsApp, Gmail, or any app on Android.</p>
+
+        <div class="setting-row">
+          <div class="setting-text">
+            <strong>Floating mic bubble</strong>
+            <small>Allow Swar Type to show a quick mic button over other apps.</small>
+            <span class="perm-badge" id="overlayPermBadge">Android app feature</span>
           </div>
-          <button type="button" class="btn btn-sm" id="exportDictBtn">Export JSON</button>
+          <label class="switch">
+            <input type="checkbox" id="toggleOverlayPerm">
+            <span class="switch-track"></span>
+          </label>
         </div>
 
-        <div class="two-col">
-          <div class="card">
-            <h2 style="margin:0;font-size:17px">Custom Dictionary</h2>
-            <form class="form-grid" id="addDictForm">
-              <div class="form-row">
-                <input type="text" class="input" id="dictTermInput" placeholder="Correct spelling (e.g., SwarType)" required style="flex:1">
-                <input type="text" class="input" id="dictAliasInput" placeholder="Often heard as (e.g., swar type)" style="flex:1">
-              </div>
-              <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start">Add word</button>
-            </form>
-            <div class="item-list" id="dictList"></div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <strong>Auto-paste into any box</strong>
+            <small>Insert spoken text where your cursor is, with clipboard fallback.</small>
+            <span class="perm-badge" id="accessPermBadge">Clipboard ready on web</span>
           </div>
-
-          <div class="card">
-            <h2 style="margin:0;font-size:17px">Voice Snippets</h2>
-            <form class="form-grid" id="addSnippetForm">
-              <div class="form-row">
-                <input type="text" class="input" id="snipTriggerInput" placeholder="Trigger phrase (e.g., my calendar link)" required style="flex:1">
-                <input type="text" class="input" id="snipCatInput" placeholder="Category (Links, Email…)" style="width:200px">
-              </div>
-              <textarea class="textarea" id="snipExpansionInput" rows="3" placeholder="Expanded text, URL, email template, or AI prompt…" required></textarea>
-              <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start">Save snippet</button>
-            </form>
-            <div class="item-list" id="snippetList"></div>
-          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggleAccessPerm">
+            <span class="switch-track"></span>
+          </label>
         </div>
       </div>
-    </section>
 
-    <!-- LANGUAGES HUB VIEW -->
-    <section role="tabpanel" id="view-languages" aria-labelledby="tab-languages" hidden="until-found">
-      <div class="panel-inner">
-        <div class="section-head">
-          <div>
-            <h1 class="serif-title">75+ Languages, On-Device</h1>
-            <p class="section-desc">Every language pack below runs 100% locally on your device (~30–38 MB each) with automatic language detection.</p>
+      <!-- Voice Preferences Card -->
+      <div class="panel-card">
+        <h3>Voice preferences</h3>
+
+        <div class="setting-row">
+          <div class="setting-text">
+            <strong>Default mode</strong>
+            <small>Clean removes "um/uh" and fixes punctuation automatically.</small>
           </div>
+          <select class="field-select" id="settingsModeSelect" style="width:auto;min-width:118px">
+            <option value="clean">Clean</option>
+            <option value="raw">Raw</option>
+            <option value="message">Message</option>
+            <option value="list">List</option>
+          </select>
         </div>
 
-        <div class="filter-row">
-          <div class="filter-pills" id="langFilters">
-            <button type="button" class="filter-pill" data-group="all" aria-pressed="true">All packs</button>
-            <button type="button" class="filter-pill" data-group="indic" aria-pressed="false">Indic (Hindi, Marathi, Tamil…)</button>
-            <button type="button" class="filter-pill" data-group="europe" aria-pressed="false">European</button>
-            <button type="button" class="filter-pill" data-group="asia" aria-pressed="false">Asian &amp; Middle East</button>
-            <button type="button" class="filter-pill" data-group="loaded" aria-pressed="false">Loaded</button>
+        <div class="setting-row">
+          <div class="setting-text">
+            <strong>Auto-copy to clipboard</strong>
+            <small>Ready to paste anywhere right after you stop speaking.</small>
           </div>
-          <input type="search" class="input" id="langSearchInput" placeholder="Search language or code…" style="max-width:290px">
+          <label class="switch">
+            <input type="checkbox" id="settingsAutoCopy" checked>
+            <span class="switch-track"></span>
+          </label>
         </div>
 
-        <div class="lang-grid" id="langGrid"></div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <strong>Quiet voice boost</strong>
+            <small>Turn up when whispering in a quiet room.</small>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="settingsWhisper">
+            <span class="switch-track"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-text">
+            <strong>Transcribe audio file</strong>
+            <small>Pick a voice memo, MP3, WAV, or video file.</small>
+          </div>
+          <label class="soft-btn" style="cursor:pointer">
+            Choose file
+            <input type="file" id="audioFileInput" accept="audio/*,video/*" hidden>
+          </label>
+        </div>
       </div>
-    </section>
 
-    <!-- HISTORY VIEW -->
-    <section role="tabpanel" id="view-history" aria-labelledby="tab-history" hidden="until-found">
-      <div class="panel-inner">
-        <div class="section-head">
-          <div>
-            <h1 class="serif-title">Dictation History</h1>
-            <p class="section-desc">Inspect every committed utterance, compare raw vs cleaned text, or re-insert into your editor.</p>
-          </div>
-          <button type="button" class="btn btn-danger btn-sm" id="clearHistoryBtn">Clear history</button>
-        </div>
-
-        <div class="stats-strip" id="historyStats"></div>
-        <input type="search" class="input" id="historySearchInput" placeholder="Filter history by text, app, or language…" style="max-width:360px">
-        <div class="item-list" id="historyList"></div>
+      <!-- Languages Card -->
+      <div class="panel-card" id="languagesSection">
+        <h3>Languages (75+ offline)</h3>
+        <p class="panel-card-desc">Tap a language to use it, or save it now for faster offline speaking.</p>
+        <input type="search" class="field-input" id="langSearch" placeholder="Search Hindi, English, Tamil, Spanish…">
+        <div class="pack-list" id="langPackList"></div>
       </div>
-    </section>
 
-    <!-- SETTINGS VIEW -->
-    <section role="tabpanel" id="view-settings" aria-labelledby="tab-settings" hidden="until-found">
-      <div class="panel-inner">
-        <div class="section-head">
-          <div>
-            <h1 class="serif-title">Settings &amp; Engine</h1>
-            <p class="section-desc">Customize dictation shortcuts, audio capture, optional LLM polish, and inspect on-device engine diagnostics.</p>
+      <!-- Help Card -->
+      <div class="panel-card">
+        <h3>About Swar Type</h3>
+        <div class="setting-row">
+          <div class="setting-text">
+            <strong>Welcome guide</strong>
+            <small>Replay the 3-step introduction anytime.</small>
           </div>
+          <button type="button" class="soft-btn" id="replayOnboardingBtn">View guide</button>
         </div>
-
-        <div class="two-col">
-          <div class="card">
-            <h2 style="margin:0;font-size:17px">Shortcuts &amp; Audio</h2>
-            <div class="pebble-row">
-              <div class="pebble-label">
-                <strong>Dictation shortcut key</strong>
-                <small>Works anywhere outside inputs</small>
-              </div>
-              <select id="settingShortcutKey" class="pebble-select">
-                <option value="Alt">Alt / Option</option>
-                <option value="Shift">Shift</option>
-                <option value="CapsLock">Caps Lock</option>
-                <option value="Control">Control</option>
-              </select>
-            </div>
-            <div class="pebble-row">
-              <div class="pebble-label">
-                <strong>Raw microphone capture</strong>
-                <small>Best for quiet rooms</small>
-              </div>
-              <label class="switch">
-                <input type="checkbox" id="settingRawMic" checked>
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            <div class="pebble-row">
-              <div class="pebble-label">
-                <strong>Auto-greeting for Gmail</strong>
-                <small>Adds "Hi," when missing</small>
-              </div>
-              <label class="switch">
-                <input type="checkbox" id="settingAutoGreeting">
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            <div class="pebble-row">
-              <div class="pebble-label">
-                <strong>Show floating Flow Bubble</strong>
-                <small>Draggable quick mic pill</small>
-              </div>
-              <label class="switch">
-                <input type="checkbox" id="settingBubbleVisible" checked>
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-
-          <div class="card">
-            <h2 style="margin:0;font-size:17px">Optional LLM Polish (BYO Key)</h2>
-            <p style="margin:0;font-size:13px;color:var(--muted)">SwarType runs 100% locally offline by default. Optionally add your own Gemini or OpenAI API key (stored only in your browser's <code>localStorage</code>) for deeper grammar &amp; self-correction rewriting and meeting summaries.</p>
-            <select id="settingLlmProvider" class="input" aria-label="LLM Provider">
-              <option value="none">Local rule-based engine only (private, free)</option>
-              <option value="gemini">Google Gemini (gemini-2.0-flash)</option>
-              <option value="openai">OpenAI (gpt-4o-mini)</option>
-            </select>
-            <input type="password" id="settingLlmKey" class="input" placeholder="Paste API key (optional, stored locally only)" autocomplete="off">
-          </div>
-        </div>
-
-        <div class="card" id="androidOverlayCard">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <h2 style="margin:0;font-size:17px">System-Wide Voice Typing (Android)</h2>
-            <span id="androidCardBadge" style="font-size:12px;color:var(--muted)">Android app</span>
-          </div>
-          <div class="pebble-row">
-            <div class="pebble-label">
-              <strong>1. Allow Floating Bubble</strong>
-              <small id="statusOverlayText">Show the mic bubble over WhatsApp, Gmail &amp; Chrome</small>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="toggleOverlayPerm">
-              <span class="switch-track"></span>
-            </label>
-          </div>
-          <div class="pebble-row">
-            <div class="pebble-label">
-              <strong>2. Enable Auto-Type</strong>
-              <small id="statusAutoTypeText">Insert spoken text straight into any active text box</small>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="toggleAutoTypePerm">
-              <span class="switch-track"></span>
-            </label>
-          </div>
-          <div class="pebble-row" id="rowShowSystemBubble" hidden>
-            <div class="pebble-label">
-              <strong>Show Floating Bubble</strong>
-              <small>Keep pill active over other apps</small>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="toggleBubbleActive">
-              <span class="switch-track"></span>
-            </label>
-          </div>
-        </div>
-
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-            <h2 style="margin:0;font-size:17px">On-Device Engine Diagnostics</h2>
-          </div>
-          <div id="diagnosticsGrid" class="stats-strip"></div>
-          <p style="margin:0;font-size:12.5px;color:var(--muted)">
-            <strong>About Universal Dictation in Browsers:</strong> For security, web apps cannot inject keystrokes directly into separate native OS apps like desktop VS Code or WhatsApp. SwarType inserts text directly at your cursor across all target-app surfaces here <em>and</em> auto-copies every cleaned utterance to your clipboard so you can paste instantly with <kbd>Ctrl+V</kbd> / <kbd>Cmd+V</kbd> anywhere.
-          </p>
-        </div>
+        <p style="margin:0;font-size:12.5px;color:var(--muted);text-align:center" id="settingsStatusFooter">Your voice stays private on your device.</p>
       </div>
     </section>
   </main>
 
-  <!-- Draggable Floating Flow Bubble -->
-  <div class="flow-bubble" id="flowBubble" role="region" aria-label="Floating Flow voice bubble">
-    <div class="bubble-grip" aria-hidden="true" title="Drag to reposition">
-      <span></span><span></span><span></span>
-    </div>
-    <div class="bubble-wave" id="bubbleWave" aria-hidden="true">
-      <i></i><i></i><i></i><i></i><i></i>
-    </div>
-    <div class="bubble-meta">
-      <strong id="bubbleState">Ready</strong>
-      <small id="bubbleLang">AUTO · GMAIL</small>
-    </div>
-    <button type="button" class="bubble-btn" id="bubbleCancelBtn" hidden aria-label="Cancel recording">✕</button>
-    <button type="button" class="bubble-btn mic" id="bubbleMicBtn" aria-label="Start dictation">Dictate</button>
-  </div>
-
-  <!-- How SwarType Works Dialog -->
-  <dialog id="guideDialog" closedby="any" aria-labelledby="guideDialogTitle">
-    <div class="dialog-head">
-      <div class="dialog-brand">
-        <img class="dialog-logo" src="/assets/swartype-logo.jpg" alt="SwarType logo">
-        <h2 id="guideDialogTitle">How SwarType Works</h2>
-      </div>
-      <button type="button" class="icon-btn" id="closeGuideBtn" aria-label="Close dialog">✕</button>
-    </div>
-    <div class="dialog-body">
-      <div class="onboard-slide" id="onboardSlide"></div>
-      <div class="onboard-dots" id="onboardDots"></div>
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <button type="button" class="btn btn-sm" id="onboardPrevBtn">Previous</button>
-        <button type="button" class="btn btn-primary btn-sm" id="onboardNextBtn">Next</button>
-      </div>
-    </div>
-  </dialog>
+  <!-- Minimal Bottom Navigation Bar (4 Tabs) -->
+  <nav class="bottom-nav" role="tablist" aria-label="Main navigation">
+    <button type="button" class="nav-item" role="tab" id="nav-home" data-tab="home" aria-selected="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 10v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V10"/></svg>
+      <span>Home</span>
+    </button>
+    <button type="button" class="nav-item" role="tab" id="nav-speak" data-tab="speak" aria-selected="false">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/></svg>
+      <span>Speak</span>
+    </button>
+    <button type="button" class="nav-item" role="tab" id="nav-notes" data-tab="notes" aria-selected="false">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+      <span>Notes</span>
+    </button>
+    <button type="button" class="nav-item" role="tab" id="nav-settings" data-tab="settings" aria-selected="false">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.2.69.79 1.2 1.51 1.2H21a2 2 0 1 1 0 4h-.09c-.72 0-1.31.51-1.51 1.2Z"/></svg>
+      <span>Settings</span>
+    </button>
+  </nav>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 

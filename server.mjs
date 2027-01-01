@@ -214,6 +214,6 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`SwarType (exact TinyASR WASM + Open UI) listening at http://localhost:${PORT}`);
-  console.log(`Serving unmodified TinyASR WASM from ${TINYASR_WEB_DIR}`);
+  console.log(`SwarType listening at http://localhost:${PORT}`);
+  console.log(`Serving on-device speech engine assets from ${TINYASR_WEB_DIR}`);
 });

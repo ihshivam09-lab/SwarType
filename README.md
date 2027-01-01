@@ -1,26 +1,15 @@
-<p align="center">
-  <img src="public/assets/swartype-logo.jpg" alt="SwarType Logo" width="128" />
-</p>
+# SwarType
 
-<h1 align="center">SwarType</h1>
-
-<p align="center">
-  A multilingual Speech-to-Text web studio powered by the <strong>exact unmodified <a href="https://github.com/dkaraush/tinyasr">dkaraush/tinyasr</a></strong> WebAssembly engine (75+ languages &amp; auto-detection) and crafted with design patterns from <strong><a href="https://github.com/21ar/open-ui">21ar/open-ui</a></strong>.
-</p>
-
----
+Simple, everyday, **100% offline** voice-to-text notepad for English, Hindi, Hinglish, and 75+ languages.
 
 ## Features
 
-- **On-Device Multilingual ASR (Exact TinyASR)**: Vendored **byte-for-byte unmodified** `tinyasr/` source code, C headers, and prebuilt WebAssembly binaries (`tinyasr.wasm`, `tinyasr-relaxed.wasm`, `tinyasr-mt.wasm`, `tinyasr-mt-relaxed.wasm`). Supports **37 model packs / 75+ languages & script variants** including Hindi, English, Hinglish, Marathi, Urdu, Gujarati, Bengali, Punjabi, Tamil, Telugu, Kannada, Malayalam, Spanish, Arabic, Chinese, Japanese, Korean, and more.
-- **Mobile-Safe Automatic Fallback**: Uses multi-threaded WASM on desktop browsers with `SharedArrayBuffer` and automatically switches to safe single-thread WASM on mobile/constrained browsers (or if MT initialization fails/times out), with a visible Retry banner if anything fails.
-- **Universal Dictation Studio**: Target app context switcher for **Gmail**, **WhatsApp**, **Notion**, **Google Docs**, **VS Code / Cursor**, and **ChatGPT / Claude** with cursor-aware insertion, auto-copy to clipboard (`Ctrl/Cmd+V`), and a draggable **Floating Flow Bubble** with live voice waveform.
-- **Auto-Cleanup & Formatting**: Removes English and Hindi/Hinglish filler words (`um`, `uh`, `matlab`, `arre`), resolves mid-sentence self-corrections (*"Let's meet Tuesday—actually, make that Wednesday"* → *"Let's meet Wednesday"*), collapses stutters, handles spoken punctuation commands (`new line`, `period`, `bullet point`), and shows a **Before / After diff card**.
-- **Tone & Context Adaptation**: Automatically adapts output style — professional for Gmail, casual for WhatsApp, structured Markdown bullets for Notion, concise technical style for VS Code/Cursor, and crisp prompts for ChatGPT/Claude.
-- **Custom Dictionary & Voice Snippets**: Learn unique names, acronyms, and spellings (including edit-diff suggestions), and expand short trigger phrases into full templates, URLs, or AI prompts.
-- **Whisper Mode**: Optional pre-gain soft-limiter boost (`1.2×–4.0×`) applied outside TinyASR so quiet speech transcribes cleanly.
-- **Flow Notetaker**: Bot-free meeting recording with speaker turn chips, timestamped transcripts, local extractive summaries & action items (plus optional BYO Gemini/OpenAI key stored only in browser `localStorage`), and `.md` export.
-- **Languages Hub & File Transcription**: Searchable catalog of all 37 TinyASR model packs with live `tinylid` top-5 detection bars and drag-and-drop audio/video transcription with clickable word timestamps.
+- **100% Offline Voice-to-Text**: Runs right on your device with no API keys or internet required after a one-tap language download.
+- **Auto, Hindi, English & Hinglish**: Quick top-bar language switcher with 75+ languages available via the `+` picker.
+- **Two Simple Modes**: **Raw** (exact words spoken) and **Clean** (gently removes filler words like `"umm"`, `"uh"`, `"matlab"` and adds natural punctuation).
+- **Warm Everyday Notepad**: `#FAF9F6` off-white canvas, `#FFFFFF` card, comfortable `19px` typography, one-tap Dark Mode, live gray words turning crisp dark once settled, and a friendly blue **Tap / Hold to speak** pill.
+- **Saved Notes & Pro Ready**: Slide-over Saved Notes drawer (search, open, copy, edit, delete, swipe-to-delete) and a clean Pro modal (`15 min / day` free vs. unlimited offline use + custom word spellings) ready for **Razorpay** or **Google Play Billing**.
+- **Web & Android APK Ready**: Preconfigured PWA (`manifest.json`, `sw.js`) and Capacitor config (`capacitor.config.json` → `dist/`).
 
 ## Quick Start
 
@@ -28,37 +17,13 @@
 npm start
 ```
 
-Then open **http://localhost:4173**.
+Open `http://localhost:4173`.
 
-> **Cross-Origin Isolation (Multi-threaded WASM):** `server.mjs` and `vercel.json` set `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` so `SharedArrayBuffer` and multi-threaded `tinyasr-mt-relaxed.wasm` run at full speed on supported desktops.
+## Build & Android APK (Capacitor)
 
-### Model Packs (~1.3 GB total)
-
-To keep the repository lightweight, binary model weights (`tinyasr/models/*.gz`) are excluded from Git:
-
-- **Automatic streaming (default):** `server.mjs` (and Vercel's edge rewrite in `vercel.json`) serves models from `./tinyasr/models/` if present, otherwise streams them on demand from the official upstream mirror (`https://dkaraush.github.io/tinyasr/models/`).
-- **Offline download (recommended for local use):**
-  ```bash
-  # Core starter packs (~70 MB): VAD, tinypar, tinylid, English/Russian/Ukrainian, Hindi/Marathi/Urdu
-  npm run download-models
-
-  # Or download all 37 model packs (~1.3 GB)
-  node scripts/download-models.mjs --all
-  ```
-
-## Exact TinyASR Integrity
-
-Every file inside `tinyasr/` (`src/`, `include/`, `web/`, `Cargo.toml`, `LICENSE`, `README.md`) is preserved **unmodified** from [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) (Apache License 2.0). Running `node extract-tinyasr.mjs` verifies and prints the SHA-256 fingerprint of `tinyasr/web/index.html`, which is also visible inside **Settings → Diagnostics** in the app.
-
-## Design References (`21ar/open-ui`)
-
-UI interactions and visual language draw from [`21ar/open-ui`](https://github.com/21ar/open-ui):
-- **Voice Keyboard Reference** (`2283354566` / `1021040335`): Floating obsidian pill bubble, warm ivory surfaces, onboarding slide carousel.
-- **Granola** (`2070659804` / `1414948642`): Editorial serif headings, sage accents, clean meeting notepad layout.
-- **Claude** (`2816441052` / `1337818283`): Rounded pebble setting rows and audio-reactive terracotta border glow.
-
-## Credits & Licenses
-
-- **Speech Engine**: [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) — Apache License 2.0 (see `tinyasr/LICENSE`).
-- **Voice Activity Detection**: Silero VAD (MIT).
-- **UI Reference Library**: [`21ar/open-ui`](https://github.com/21ar/open-ui).
+```bash
+npm run build
+npx @capacitor/cli add android
+npx @capacitor/cli sync android
+npx @capacitor/cli open android
+```

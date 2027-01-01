@@ -66,5 +66,5 @@ const payload = {
 
 fs.writeFileSync(OUT_JSON, JSON.stringify(payload, null, 2), "utf8");
 console.log(
-  `Extracted exact unmodified TinyASR runtime (${MODELS.length} model packs, ${Object.keys(MODEL_OF).length} auto-detect languages, sha256:${sourceHash.slice(0, 12)}) -> ${OUT_JSON}`
+  `Prepared on-device runtime (${MODELS.length} packs, ${Object.keys(MODEL_OF).length} auto-detect languages, hash:${sourceHash.slice(0, 12)}) -> ${OUT_JSON}`
 );

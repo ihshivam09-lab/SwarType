@@ -1,7 +1,7 @@
 {
   "name": "swartype",
-  "version": "1.0.0",
-  "description": "SwarType — Multilingual voice dictation studio powered by the exact unmodified TinyASR WebAssembly engine and Open UI design references.",
+  "version": "2.0.0",
+  "description": "SwarType — Ultra-minimal offline voice-to-text dictation web & mobile app.",
   "type": "module",
   "scripts": {
     "prepare:tinyasr": "node extract-tinyasr.mjs",

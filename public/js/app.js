@@ -8,6 +8,16 @@ import {
   detectDictionarySuggestion,
 } from "./flow-pipeline.js";
 import { loadState, saveState, uid } from "./store.js";
+import {
+  isNativeAndroid,
+  getNativeStatus,
+  requestOverlayPermission,
+  openAccessibilitySettings,
+  setFloatingBubble,
+  updateBubbleState,
+  autoInsertSystemText,
+  bindBubbleListeners,
+} from "./native-bridge.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) =>
@@ -182,6 +192,9 @@ const engine = new VoiceEngine({
     $("headerRecordBtn").textContent = isRec ? "Stop dictation" : "Start dictation";
     $("headerRecordBtn").classList.toggle("btn-accent", isRec);
     $("headerRecordBtn").classList.toggle("btn-primary", !isRec);
+    if (isNativeAndroid()) {
+      updateBubbleState(isRec, isRec ? "Listening…" : "Speak");
+    }
     if (noteRecordingActive || isRec) {
       $("noteRecordBtn").textContent = noteRecordingActive ? "Stop recording" : "Start recording";
       $("noteRecordBtn").classList.toggle("btn-danger", noteRecordingActive);
@@ -330,8 +343,15 @@ async function commitDictation(rawText, lang, appId, isSample = false) {
   // Insert directly into the active text box at cursor
   insertAtCursor($("editorTextarea"), finalText);
 
+  // On native Android, also insert directly into the focused input across any app (with clipboard fallback)
+  let nativeResult = null;
+  if (!isSample && isNativeAndroid() && pendingSystemBubbleInsert) {
+    pendingSystemBubbleInsert = false;
+    nativeResult = await autoInsertSystemText(finalText);
+  }
+
   // Auto-copy to clipboard for universal paste into Gmail/WhatsApp/VS Code
-  if (state.autoCopy && navigator.clipboard?.writeText) {
+  if (state.autoCopy && navigator.clipboard?.writeText && !(nativeResult && nativeResult.copied)) {
     navigator.clipboard.writeText(finalText).catch(() => {});
   }
 
@@ -356,8 +376,16 @@ async function commitDictation(rawText, lang, appId, isSample = false) {
   saveState(state);
   renderHistory();
 
-  setEngineStatus("Ready · Inserted & copied", "ready");
-  toast(state.autoCopy ? "Inserted at cursor & copied to clipboard" : "Inserted at cursor");
+  if (nativeResult?.inserted) {
+    setEngineStatus("Ready · Auto-typed", "ready");
+    toast("Inserted into active app");
+  } else if (nativeResult?.copied) {
+    setEngineStatus("Ready · Copied", "ready");
+    toast("Copied!");
+  } else {
+    setEngineStatus("Ready · Inserted & copied", "ready");
+    toast(state.autoCopy ? "Inserted at cursor & copied to clipboard" : "Inserted at cursor");
+  }
 }
 
 function renderDiffCard(res) {
@@ -1431,6 +1459,117 @@ function bindEvents() {
   });
 }
 
+// ---------- Android System-Wide Voice Overlay Bridge ----------
+let pendingSystemBubbleInsert = false;
+let androidSetupDismissed = false;
+
+async function refreshNativeStatus() {
+  if (!isNativeAndroid()) {
+    $("androidOverlayCard").hidden = true;
+    $("androidSetupBanner").hidden = true;
+    return;
+  }
+  const s = await getNativeStatus();
+  $("androidOverlayCard").hidden = false;
+  $("toggleOverlayPerm").checked = Boolean(s.overlayGranted);
+  $("toggleAutoTypePerm").checked = Boolean(s.accessibilityEnabled);
+  $("statusOverlayText").textContent = s.overlayGranted
+    ? "Allowed — bubble can appear over any app"
+    : "Tap to allow bubble over WhatsApp, Gmail & Chrome";
+  $("statusAutoTypeText").textContent = s.accessibilityEnabled
+    ? "Enabled — spoken text inserts straight into fields"
+    : "Tap to enable automatic pasting into any text box";
+  $("androidCardBadge").textContent =
+    s.overlayGranted && s.accessibilityEnabled ? "Ready" : "2-step setup";
+
+  $("rowShowSystemBubble").hidden = !s.overlayGranted;
+  $("toggleBubbleActive").checked = Boolean(s.overlayRunning);
+
+  const bannerOverlayBtn = $("bannerOverlayBtn");
+  const bannerAutoBtn = $("bannerAutoTypeBtn");
+  bannerOverlayBtn.textContent = s.overlayGranted ? "1. Floating Bubble ✓" : "1. Allow Floating Bubble";
+  bannerAutoBtn.textContent = s.accessibilityEnabled ? "2. Auto-Type ✓" : "2. Enable Auto-Type";
+  $("androidSetupBanner").hidden =
+    androidSetupDismissed || (s.overlayGranted && s.accessibilityEnabled);
+}
+
+function setupNativeAndroid() {
+  if (!isNativeAndroid()) {
+    $("androidOverlayCard").hidden = true;
+    $("androidSetupBanner").hidden = true;
+    return;
+  }
+
+  const openOverlay = async () => {
+    await requestOverlayPermission();
+    setTimeout(refreshNativeStatus, 400);
+  };
+  const openAutoType = async () => {
+    await openAccessibilitySettings();
+    setTimeout(refreshNativeStatus, 400);
+  };
+
+  $("toggleOverlayPerm").addEventListener("change", (e) => {
+    e.target.checked = !e.target.checked; // reflects real OS permission state on resume
+    openOverlay();
+  });
+  $("toggleAutoTypePerm").addEventListener("change", (e) => {
+    e.target.checked = !e.target.checked;
+    openAutoType();
+  });
+  $("toggleBubbleActive").addEventListener("change", async (e) => {
+    await setFloatingBubble(e.target.checked);
+    refreshNativeStatus();
+  });
+  $("bannerOverlayBtn").addEventListener("click", openOverlay);
+  $("bannerAutoTypeBtn").addEventListener("click", openAutoType);
+  $("dismissAndroidSetupBtn").addEventListener("click", () => {
+    androidSetupDismissed = true;
+    $("androidSetupBanner").hidden = true;
+  });
+
+  bindBubbleListeners({
+    onToggle: async () => {
+      if (engine.recording) {
+        engine.stopRecording();
+      } else {
+        pendingSystemBubbleInsert = true;
+        try {
+          await engine.startRecording({ modelIndex: state.model, lang: state.lang });
+        } catch (err) {
+          pendingSystemBubbleInsert = false;
+          toast(err?.message || "Could not start voice");
+          updateBubbleState(false, "Speak");
+        }
+      }
+    },
+    onHoldStart: async () => {
+      if (!engine.recording) {
+        pendingSystemBubbleInsert = true;
+        try {
+          await engine.startRecording({ modelIndex: state.model, lang: state.lang });
+        } catch (err) {
+          pendingSystemBubbleInsert = false;
+          toast(err?.message || "Could not start voice");
+          updateBubbleState(false, "Speak");
+        }
+      }
+    },
+    onHoldStop: () => {
+      if (engine.recording) engine.stopRecording();
+    },
+    onDismiss: () => {
+      $("toggleBubbleActive").checked = false;
+    },
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshNativeStatus();
+  });
+  window.addEventListener("focus", refreshNativeStatus);
+  refreshNativeStatus();
+}
+
 // ---------- Boot ----------
 function init() {
   applyTheme(state.theme);
@@ -1446,6 +1585,7 @@ function init() {
   setupGuideDialog();
   setupShortcuts();
   bindEvents();
+  setupNativeAndroid();
   updateWordCount();
 
   engine.init().catch((err) => {

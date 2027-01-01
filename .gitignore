@@ -15,3 +15,14 @@ tinyasr/models/*.tpar
 # Environment & local secrets
 .env
 .env.*
+
+# Android build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+

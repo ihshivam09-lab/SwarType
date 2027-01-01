@@ -8,9 +8,18 @@
     "build": "node extract-tinyasr.mjs && node scripts/build-static.mjs",
     "download-models": "node scripts/download-models.mjs",
     "start": "node extract-tinyasr.mjs && node server.mjs",
-    "dev": "node extract-tinyasr.mjs && node server.mjs"
+    "dev": "node extract-tinyasr.mjs && node server.mjs",
+    "cap:sync": "npm run build && npx cap sync android"
   },
   "engines": {
     "node": ">=18"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
+    "typescript": "^5.9.3"
   }
 }

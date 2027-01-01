@@ -62,6 +62,17 @@
       <progress id="downloadProgress" value="0" max="100"></progress>
     </div>
 
+    <div id="androidSetupBanner" class="card" hidden style="margin-bottom:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <strong style="font-size:14.5px">Enable System-Wide Voice Typing</strong>
+        <button type="button" class="btn btn-sm" id="dismissAndroidSetupBtn">Hide</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-sm btn-primary" id="bannerOverlayBtn">1. Allow Floating Bubble</button>
+        <button type="button" class="btn btn-sm btn-primary" id="bannerAutoTypeBtn">2. Enable Auto-Type</button>
+      </div>
+    </div>
+
     <!-- DICTATE VIEW -->
     <section role="tabpanel" id="view-dictate" aria-labelledby="tab-dictate" tabindex="0">
       <div class="panel-inner">
@@ -468,6 +479,43 @@
               <option value="openai">OpenAI (gpt-4o-mini)</option>
             </select>
             <input type="password" id="settingLlmKey" class="input" placeholder="Paste API key (optional, stored locally only)" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="card" id="androidOverlayCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <h2 style="margin:0;font-size:17px">System-Wide Voice Typing (Android)</h2>
+            <span id="androidCardBadge" style="font-size:12px;color:var(--muted)">Android app</span>
+          </div>
+          <div class="pebble-row">
+            <div class="pebble-label">
+              <strong>1. Allow Floating Bubble</strong>
+              <small id="statusOverlayText">Show the mic bubble over WhatsApp, Gmail &amp; Chrome</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggleOverlayPerm">
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="pebble-row">
+            <div class="pebble-label">
+              <strong>2. Enable Auto-Type</strong>
+              <small id="statusAutoTypeText">Insert spoken text straight into any active text box</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggleAutoTypePerm">
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="pebble-row" id="rowShowSystemBubble" hidden>
+            <div class="pebble-label">
+              <strong>Show Floating Bubble</strong>
+              <small>Keep pill active over other apps</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggleBubbleActive">
+              <span class="switch-track"></span>
+            </label>
           </div>
         </div>
 

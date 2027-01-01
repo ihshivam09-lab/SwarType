@@ -57,12 +57,56 @@ async function fetchWithRetry(url, retries = 2) {
   throw lastErr || new Error(`Failed to fetch ${url}`);
 }
 
+const MODEL_CACHE_NAME = "swartype-models-v1";
+const DIRECT_MODEL_MIRRORS = [
+  "https://dkaraush.github.io/tinyasr/models/",
+  "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/",
+];
+
 async function fetchModelFile(url) {
-  const r = await fetchWithRetry(url + ".gz");
-  if (r.ok) return r;
-  const plain = await fetchWithRetry(url);
-  if (!plain.ok) throw new Error(`${url}: ${plain.status} ${plain.statusText}`);
-  return plain;
+  const filename = url.split("/").pop().replace(/\.gz$/, "");
+  const cacheKey = `${self.location.origin}/__swartype_model_cache__/${filename}.gz`;
+  let cache = null;
+  if (typeof caches !== "undefined") {
+    try {
+      cache = await caches.open(MODEL_CACHE_NAME);
+      const hit = await cache.match(cacheKey);
+      if (hit) return hit;
+    } catch {}
+  }
+
+  const isNative = /^capacitor:|^ionic:|^file:/i.test(self.location?.origin || "")
+    || Boolean(globalThis.Capacitor?.isNativePlatform?.());
+  const candidates = isNative
+    ? [
+        ...DIRECT_MODEL_MIRRORS.map((base) => `${base}${filename}.gz`),
+        `${url}.gz`,
+        url,
+      ]
+    : [
+        `${url}.gz`,
+        url,
+        ...DIRECT_MODEL_MIRRORS.map((base) => `${base}${filename}.gz`),
+      ];
+
+  let lastErr;
+  for (const candidate of candidates) {
+    try {
+      const r = await fetchWithRetry(candidate, 1);
+      if (r.ok) {
+        if (cache && candidate.endsWith(".gz")) {
+          try {
+            await cache.put(cacheKey, r.clone());
+          } catch {}
+        }
+        return r;
+      }
+      lastErr = new Error(`${candidate}: ${r.status}`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error(`${url}: unavailable`);
 }
 
 async function gunzip(buf) {

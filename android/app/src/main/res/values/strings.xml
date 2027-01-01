@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Swar Type</string>
+    <string name="title_activity_main">Swar Type</string>
+    <string name="package_name">com.swartype.app</string>
+    <string name="custom_url_scheme">com.swartype.app</string>
+    <string name="accessibility_service_label">Swar Type Auto-Type</string>
+    <string name="accessibility_service_description">Allows Swar Type to insert your spoken text directly into the active text box in WhatsApp, Gmail, Chrome, or any other app.</string>
+</resources>

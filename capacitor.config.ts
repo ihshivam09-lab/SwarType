@@ -9,7 +9,7 @@ const config: CapacitorConfig = {
     cleartext: false,
   },
   android: {
-    backgroundColor: '#F6F4EE',
+    backgroundColor: '#F4F8FF',
     allowMixedContent: false,
     captureInput: true,
     webContentsDebuggingEnabled: false,
@@ -17,7 +17,7 @@ const config: CapacitorConfig = {
   plugins: {
     SplashScreen: {
       launchShowDuration: 0,
-      backgroundColor: '#F6F4EE',
+      backgroundColor: '#F4F8FF',
     },
   },
 };

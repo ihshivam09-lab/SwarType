@@ -1,7 +1,10 @@
 // On-device voice engine browser bridge.
 
 const WASM_BASE = "/tinyasr/web/";
-const MODEL_BASE = "/tinyasr/models/";
+const IS_NATIVE_APP = Boolean(globalThis.Capacitor?.isNativePlatform?.());
+const MODEL_BASE = IS_NATIVE_APP
+  ? "https://dkaraush.github.io/tinyasr/models/"
+  : "/tinyasr/models/";
 
 // Exact CODES map for on-device audio
 const CODES = { nn: "no-Nynorsk", kmr: "ku-Kurmanji", ckb: "ku-Sorani" };

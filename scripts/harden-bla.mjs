@@ -86,6 +86,32 @@ try {
   const minScore = scores.length ? Math.min(...scores) : 0;
   const maxScore = scores.length ? Math.max(...scores) : 0;
 
+  // Externalize any inline <script> injected by BLA into dist/index.html so strict CSP (no 'unsafe-inline') reports zero violations.
+  const indexPath = path.join(distDir, "index.html");
+  if (fs.existsSync(indexPath)) {
+    const html = fs.readFileSync(indexPath, "utf8");
+    const extracted = [];
+    const cleaned = html.replace(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi, (full, body, offset, src) => {
+      if (/\bsrc\s*=/i.test(full.slice(0, full.indexOf(">") + 1))) return full;
+      const trimmed = (body || "").trim();
+      if (!trimmed) return full;
+      extracted.push(trimmed);
+      return "";
+    });
+    if (extracted.length > 0) {
+      const guardRel = "/js/_bla-guard.js";
+      const guardFile = path.join(distDir, "js", "_bla-guard.js");
+      fs.mkdirSync(path.dirname(guardFile), { recursive: true });
+      fs.writeFileSync(guardFile, extracted.join("\n;\n") + "\n", "utf8");
+      const finalHtml = cleaned.replace(
+        /<\/body>/i,
+        `  <script src="${guardRel}" defer></script>\n</body>`
+      );
+      fs.writeFileSync(indexPath, finalHtml, "utf8");
+      console.log(`[BLA] Externalized ${extracted.length} inline script(s) -> ${guardRel} (CSP-clean).`);
+    }
+  }
+
   console.log(
     `[BLA] Protected ${report.hardenedCount} artifacts (score ${minScore}-${maxScore}/100, size ${inMB} MB -> ${outMB} MB).`
   );

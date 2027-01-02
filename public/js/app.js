@@ -949,6 +949,9 @@ function renderWordsAndShortcuts() {
       state.snippets = state.snippets.filter((x) => x.id !== btn.dataset.snipDel);
       saveState(state);
       renderWordsAndShortcuts();
+      if (currentAuthUser && isCloudAvailable()) {
+        scheduleCloudProfileSync();
+      }
     });
   });
 }
@@ -1220,10 +1223,17 @@ function bindEvents() {
   });
   $("notesSearch").addEventListener("input", renderNotes);
   $("clearHistoryBtn").addEventListener("click", () => {
+    const removedIds = (state.history || []).filter((n) => n?.id && !n.isSample).map((n) => n.id);
     state.history = [];
     saveState(state);
     renderNotes();
     updateWordBadges();
+    if (currentAuthUser && isCloudAvailable()) {
+      for (const noteId of removedIds.slice(0, 50)) {
+        deleteNoteFromCloud(currentAuthUser, noteId).catch(() => {});
+      }
+      scheduleCloudProfileSync();
+    }
     toast("Notes cleared");
   });
 
@@ -1289,6 +1299,9 @@ function bindEvents() {
     $("snipExpand").value = "";
     saveState(state);
     renderWordsAndShortcuts();
+    if (currentAuthUser && isCloudAvailable()) {
+      scheduleCloudProfileSync();
+    }
     toast("Shortcut saved");
   });
 

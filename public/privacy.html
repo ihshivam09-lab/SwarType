@@ -35,9 +35,9 @@
         <section>
           <h2>2. Information We Store</h2>
           <ul>
-            <li><strong>Account profile:</strong> Name, email address, and profile photo (if you use Google Sign-In) via Firebase Authentication.</li>
+            <li><strong>Account profile:</strong> Name and email address via Supabase Authentication.</li>
             <li><strong>Preferences &amp; usage stats:</strong> Selected language, writing mode, custom dictionary words, voice shortcuts, and daily/total word counts.</li>
-            <li><strong>Synced notes:</strong> Text notes you save are stored under your private account path (<code>users/{uid}/notes</code>) in Cloud Firestore so you can access them on your devices.</li>
+            <li><strong>Synced notes:</strong> Text notes you save are stored under your private user ID in Supabase Postgres protected by Row Level Security so you can access them on your devices.</li>
             <li><strong>Legal consent record:</strong> Confirmation that you accepted these Terms &amp; Privacy Policy along with the version and timestamp.</li>
           </ul>
         </section>
@@ -49,12 +49,12 @@
 
         <section>
           <h2>4. How Your Data Is Protected</h2>
-          <p>Cloud Firestore uses strict per-user security rules so only the signed-in owner of an account (<code>request.auth.uid == uid</code>) can read, update, or delete their profile and notes. Local language packs and drafts stay in your device's browser or app storage.</p>
+          <p>Supabase Postgres uses strict Row Level Security policies (<code>auth.uid() = user_id</code>) so only the signed-in owner of an account can read, update, or delete their profile, notes, dictionary, and shortcuts. Local language packs and drafts stay in your device's browser or app storage.</p>
         </section>
 
         <section>
           <h2>5. Third-Party Services</h2>
-          <p>Swar Type uses Google Firebase (Authentication and Cloud Firestore) strictly for user sign-in and private cloud sync. We never sell your data to brokers or show behavioral ads.</p>
+          <p>Swar Type uses Supabase (Authentication and Postgres Database) strictly for email sign-in and private cloud sync. We never sell your data to brokers or show behavioral ads.</p>
         </section>
 
         <section>

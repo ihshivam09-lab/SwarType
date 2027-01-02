@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "prepare:tinyasr": "node extract-tinyasr.mjs",
-    "build": "node extract-tinyasr.mjs && node scripts/build-static.mjs && node scripts/inject-firebase-config.mjs && node scripts/harden-bla.mjs",
-    "build:raw": "node extract-tinyasr.mjs && node scripts/build-static.mjs && node scripts/inject-firebase-config.mjs",
+    "build": "node extract-tinyasr.mjs && node scripts/build-static.mjs && node scripts/inject-supabase-config.mjs && node scripts/harden-bla.mjs",
+    "build:raw": "node extract-tinyasr.mjs && node scripts/build-static.mjs && node scripts/inject-supabase-config.mjs",
     "harden:bla": "node scripts/harden-bla.mjs",
     "harden:electron": "node scripts/harden-electron.mjs",
     "download-models": "node scripts/download-models.mjs",

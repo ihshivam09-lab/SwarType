@@ -23,12 +23,10 @@ import {
 } from "./native-bridge.js";
 import {
   isCloudAvailable,
-  initFirebase,
+  initCloud,
   onAuthChange,
-  resolveRedirectResult,
   signUpWithEmail,
   signInWithEmail,
-  signInWithGoogle,
   signOutUser,
   ensureUserProfile,
   syncProfileToCloud,
@@ -37,8 +35,10 @@ import {
   fetchNotesFromCloud,
   syncDictionaryWordToCloud,
   deleteDictionaryWordFromCloud,
+  syncSnippetToCloud,
+  deleteSnippetFromCloud,
   friendlyAuthError,
-} from "./firebase-service.js";
+} from "./supabase-service.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) =>
@@ -253,11 +253,10 @@ function setAuthMode(mode) {
 
 function syncLegalCheckboxUi() {
   const checked = Boolean($("authLegalCheck")?.checked);
-  [$("authSubmitBtn"), $("googleSignInBtn")].forEach((btn) => {
-    if (!btn) return;
-    btn.classList.toggle("is-soft-disabled", !checked);
-    btn.setAttribute("aria-disabled", String(!checked));
-  });
+  const btn = $("authSubmitBtn");
+  if (!btn) return;
+  btn.classList.toggle("is-soft-disabled", !checked);
+  btn.setAttribute("aria-disabled", String(!checked));
 }
 
 function ensureLegalAccepted() {
@@ -284,7 +283,7 @@ function showAuthGate() {
   if ($("authOverlay")) $("authOverlay").hidden = false;
   syncLegalCheckboxUi();
   if (!isCloudAvailable()) {
-    setAuthNotice("Real Google & Email login needs Firebase to be connected first. No fake sign-in is allowed.", true);
+    setAuthNotice("Connect Supabase to enable Email Sign In / Sign Up and cloud sync.", true);
   }
   updateAppChromeVisibility();
 }
@@ -360,7 +359,7 @@ function updateAccountCard() {
     nameEl.textContent = "Not signed in";
     emailEl.textContent = isCloudAvailable()
       ? "Sign in to sync your notes across devices"
-      : "Firebase setup pending";
+      : "Supabase setup pending";
     avatarEl.textContent = "S";
     badgeEl.textContent = "Offline only";
     badgeEl.classList.remove("ok");
@@ -395,7 +394,7 @@ function updateAccountCard() {
     avatarEl.textContent = displayName.charAt(0).toUpperCase();
   }
   badgeEl.textContent = currentAuthUser
-    ? (shortUid ? `Synced · ID ${shortUid}` : "Synced with Cloud Firestore")
+    ? (shortUid ? `Synced · ID ${shortUid}` : "Synced with Supabase")
     : (shortUid ? `Signed in · ID ${shortUid}` : "Signed in");
   badgeEl.classList.add("ok");
   if (signOutBtn) signOutBtn.textContent = "Sign out";
@@ -974,10 +973,12 @@ function renderWordsAndShortcuts() {
 
   $("snipItems").querySelectorAll("[data-snip-del]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.snippets = state.snippets.filter((x) => x.id !== btn.dataset.snipDel);
+      const delId = btn.dataset.snipDel;
+      state.snippets = state.snippets.filter((x) => x.id !== delId);
       saveState(state);
       renderWordsAndShortcuts();
       if (currentAuthUser && isCloudAvailable()) {
+        deleteSnippetFromCloud(currentAuthUser, delId).catch(() => {});
         scheduleCloudProfileSync();
       }
     });
@@ -1322,12 +1323,14 @@ function bindEvents() {
     const trigger = $("snipTrigger").value.trim();
     const expansion = $("snipExpand").value.trim();
     if (!trigger || !expansion) return;
-    state.snippets.unshift({ id: uid("s"), trigger, expansion, enabled: true });
+    const snip = { id: uid("s"), trigger, expansion, category: "General", enabled: true };
+    state.snippets.unshift(snip);
     $("snipTrigger").value = "";
     $("snipExpand").value = "";
     saveState(state);
     renderWordsAndShortcuts();
     if (currentAuthUser && isCloudAvailable()) {
+      syncSnippetToCloud(currentAuthUser, snip).catch(() => {});
       scheduleCloudProfileSync();
     }
     toast("Shortcut saved");
@@ -1554,7 +1557,7 @@ function bindEvents() {
       return;
     }
     if (!isCloudAvailable()) {
-      setAuthNotice("Real Email login requires connecting Firebase first. No auto-login is performed.", true);
+      setAuthNotice("Connect Supabase to enable Email Sign In / Sign Up and cloud sync.", true);
       return;
     }
     const btn = $("authSubmitBtn");
@@ -1576,38 +1579,6 @@ function bindEvents() {
     } finally {
       if (btn) btn.disabled = false;
       if (label) label.textContent = authMode === "signup" ? "Continue" : "Sign In";
-    }
-  });
-
-  // Google Sign-In
-  $("googleSignInBtn")?.addEventListener("click", async () => {
-    if (!ensureLegalAccepted()) return;
-    if (!isCloudAvailable()) {
-      setAuthNotice("Real Google Sign-In requires connecting Firebase first. No auto-login is performed.", true);
-      return;
-    }
-    const btn = $("googleSignInBtn");
-    if (btn) btn.disabled = true;
-    setAuthNotice("Opening Google Sign-In…");
-    try {
-      try {
-        sessionStorage.setItem("swar_oauth_pending", "1");
-      } catch {}
-      const user = await signInWithGoogle();
-      if (user) {
-        try {
-          sessionStorage.removeItem("swar_oauth_pending");
-        } catch {}
-        await handleSignedIn(user);
-        toast("Signed in with Google");
-      }
-    } catch (err) {
-      try {
-        sessionStorage.removeItem("swar_oauth_pending");
-      } catch {}
-      setAuthNotice(friendlyAuthError(err), true);
-    } finally {
-      if (btn) btn.disabled = false;
     }
   });
 
@@ -1653,7 +1624,7 @@ function bindEvents() {
 
 // ---------- Boot ----------
 async function init() {
-  // Remove any legacy local-only profile so real Firebase auth is always enforced
+  // Remove any legacy local-only profile so real Supabase auth is always enforced
   if (state.localProfile) {
     delete state.localProfile;
     saveState(state);
@@ -1674,66 +1645,22 @@ async function init() {
   setAuthMode("signin");
   syncLegalCheckboxUi();
 
-  let oauthPending = false;
-  try {
-    oauthPending = sessionStorage.getItem("swar_oauth_pending") === "1";
-  } catch {}
-
   // Exact flow:
   // 1) Users who already signed in once: go straight to Home (intro & login NEVER re-open unless they tap Sign out)
-  // 2) Users returning from Google Sign-In redirect: stay on auth screen while finishing sign-in
-  // 3) Users NOT signed in yet: ALWAYS show the 3 how-to-use intro pages -> Sign In / Sign Up -> Home
+  // 2) Users NOT signed in yet: ALWAYS show the 3 how-to-use intro pages -> Email Sign In / Sign Up -> Home
   if (hasPersistedAuth()) {
-    try {
-      sessionStorage.removeItem("swar_oauth_pending");
-    } catch {}
     hideAuthGate();
-  } else if (oauthPending) {
-    showAuthGate();
-    setAuthNotice("Finishing Google sign-in…");
   } else {
     openOnboarding();
   }
   updateAppChromeVisibility();
 
-  // Initialize Firebase auth state (if project keys are configured)
+  // Initialize Supabase Email Auth & Postgres sync (if project keys are configured)
   if (isCloudAvailable()) {
     try {
-      await initFirebase();
-      const { user: redirectUser, error: redirectError } = await resolveRedirectResult();
-      if (redirectError) {
-        try {
-          sessionStorage.removeItem("swar_oauth_pending");
-        } catch {}
-        showAuthGate();
-        setAuthNotice(friendlyAuthError(redirectError), true);
-      }
-      if (redirectUser) {
-        try {
-          sessionStorage.removeItem("swar_oauth_pending");
-        } catch {}
-        await handleSignedIn(redirectUser);
-        toast("Signed in with Google");
-      } else if (oauthPending && !redirectError && !hasPersistedAuth()) {
-        // Give onAuthStateChanged a brief moment before reporting blocked redirect storage
-        setTimeout(() => {
-          if (!currentAuthUser && !hasPersistedAuth()) {
-            try {
-              sessionStorage.removeItem("swar_oauth_pending");
-            } catch {}
-            showAuthGate();
-            setAuthNotice(
-              "Google sign-in didn't finish. Add https://swartype.vercel.app/__/auth/handler in Google Cloud Console (Authorized redirect URIs) and try again.",
-              true
-            );
-          }
-        }, 1800);
-      }
+      await initCloud();
       onAuthChange((user) => {
         if (user) {
-          try {
-            sessionStorage.removeItem("swar_oauth_pending");
-          } catch {}
           handleSignedIn(user);
         } else if (!hasPersistedAuth()) {
           currentAuthUser = null;

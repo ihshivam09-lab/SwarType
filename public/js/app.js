@@ -35,6 +35,8 @@ import {
   syncNoteToCloud,
   deleteNoteFromCloud,
   fetchNotesFromCloud,
+  syncDictionaryWordToCloud,
+  deleteDictionaryWordFromCloud,
   friendlyAuthError,
 } from "./firebase-service.js";
 
@@ -210,6 +212,8 @@ function setVoiceLevel(lvl) {
 
 // ---------- Auth, Legal Pages & Cloud Sync ----------
 let currentAuthUser = null;
+let currentUserProfile = null;
+let activeSignInUid = null;
 let authMode = "signin"; // "signin" | "signup"
 let pendingGoSpeak = false;
 let cloudSyncTimer = null;
@@ -359,16 +363,27 @@ function updateAccountCard() {
     return;
   }
 
-  const displayName = currentAuthUser.displayName || currentAuthUser.email?.split("@")[0] || "Swar User";
+  const merged = currentUserProfile || {};
+  const displayName =
+    currentAuthUser.displayName ||
+    merged.displayName ||
+    currentAuthUser.email?.split("@")[0] ||
+    "Swar User";
+  const email = currentAuthUser.email || merged.email || "";
+  const photoURL = currentAuthUser.photoURL || merged.photoURL || "";
   const shortUid = currentAuthUser.uid ? `${String(currentAuthUser.uid).slice(0, 8)}…` : "";
   nameEl.textContent = displayName;
-  emailEl.textContent = currentAuthUser.email || "";
+  emailEl.textContent = email;
   emailEl.title = currentAuthUser.uid ? `User ID: ${currentAuthUser.uid}` : "";
-  if (currentAuthUser.photoURL && /^https:\/\//i.test(currentAuthUser.photoURL)) {
+  if (photoURL && /^https:\/\//i.test(photoURL)) {
     const img = document.createElement("img");
-    img.src = currentAuthUser.photoURL;
+    img.src = photoURL;
     img.alt = displayName;
+    img.crossOrigin = "anonymous";
     img.referrerPolicy = "no-referrer";
+    img.addEventListener("error", () => {
+      avatarEl.textContent = displayName.charAt(0).toUpperCase();
+    });
     avatarEl.replaceChildren(img);
   } else {
     avatarEl.textContent = displayName.charAt(0).toUpperCase();
@@ -388,6 +403,9 @@ function scheduleCloudProfileSync() {
 }
 
 async function handleSignedIn(user) {
+  if (!user) return;
+  if (activeSignInUid === user.uid) return;
+  activeSignInUid = user.uid;
   currentAuthUser = user;
   hideAuthGate();
   updateAccountCard();
@@ -397,6 +415,10 @@ async function handleSignedIn(user) {
   }
   try {
     const profile = await ensureUserProfile(user, state);
+    if (profile) {
+      currentUserProfile = profile;
+      updateAccountCard();
+    }
     if (profile?.dictionary?.length && !state.dictionary?.length) {
       state.dictionary = profile.dictionary;
       saveState(state);
@@ -427,7 +449,6 @@ async function handleSignedIn(user) {
         syncNoteToCloud(user, note).catch(() => {});
       }
     }
-    await syncProfileToCloud(user, state);
   } catch (err) {
     const badgeEl = $("cloudSyncBadge");
     if (badgeEl) {
@@ -435,6 +456,8 @@ async function handleSignedIn(user) {
       badgeEl.classList.remove("ok");
     }
     void err;
+  } finally {
+    if (activeSignInUid === user.uid) activeSignInUid = null;
   }
 }
 
@@ -896,9 +919,14 @@ function renderWordsAndShortcuts() {
 
   $("dictItems").querySelectorAll("[data-dict-del]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.dictionary = state.dictionary.filter((x) => x.id !== btn.dataset.dictDel);
+      const delId = btn.dataset.dictDel;
+      state.dictionary = state.dictionary.filter((x) => x.id !== delId);
       saveState(state);
       renderWordsAndShortcuts();
+      if (currentAuthUser && isCloudAvailable()) {
+        deleteDictionaryWordFromCloud(currentAuthUser, delId).catch(() => {});
+        scheduleCloudProfileSync();
+      }
     });
   });
 
@@ -1125,7 +1153,7 @@ function bindEvents() {
   $("saveNoteFromHomeBtn").addEventListener("click", async () => {
     const val = $("homeTextarea").value.trim();
     if (!val) return;
-    state.history.unshift({
+    const newNote = {
       id: uid("h"),
       ts: Date.now(),
       appId: MODE_LABELS[state.quickMode]?.appId || "docs",
@@ -1135,10 +1163,15 @@ function bindEvents() {
       cleaned: val,
       fillersRemoved: 0,
       corrections: 0,
-    });
+    };
+    state.history.unshift(newNote);
     saveState(state);
     renderNotes();
     updateWordBadges();
+    if (currentAuthUser && isCloudAvailable()) {
+      syncNoteToCloud(currentAuthUser, newNote).catch(() => {});
+      scheduleCloudProfileSync();
+    }
     toast("Saved to notes");
   });
   $("viewAllNotesBtn").addEventListener("click", () => switchTab("notes"));
@@ -1234,11 +1267,16 @@ function bindEvents() {
     const term = $("dictTerm").value.trim();
     const alias = $("dictAlias").value.trim();
     if (!term) return;
-    state.dictionary.unshift({ id: uid("d"), term, alias, enabled: true });
+    const entry = { id: uid("d"), term, alias, enabled: true };
+    state.dictionary.unshift(entry);
     $("dictTerm").value = "";
     $("dictAlias").value = "";
     saveState(state);
     renderWordsAndShortcuts();
+    if (currentAuthUser && isCloudAvailable()) {
+      syncDictionaryWordToCloud(currentAuthUser, entry).catch(() => {});
+      scheduleCloudProfileSync();
+    }
     toast(`Added "${term}"`);
   });
   $("snipForm").addEventListener("submit", (e) => {
@@ -1549,6 +1587,8 @@ function bindEvents() {
     try {
       await signOutUser();
       currentAuthUser = null;
+      currentUserProfile = null;
+      activeSignInUid = null;
       updateAccountCard();
       showAuthGate();
       toast("Signed out");
@@ -1607,6 +1647,8 @@ async function init() {
           handleSignedIn(user);
         } else {
           currentAuthUser = null;
+          currentUserProfile = null;
+          activeSignInUid = null;
           updateAccountCard();
           if (!state.onboardingSeen) {
             openOnboarding();

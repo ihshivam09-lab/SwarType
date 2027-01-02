@@ -215,15 +215,8 @@ export async function ensureUserProfile(user, state) {
 }
 
 export async function syncProfileToCloud(user, state) {
-  if (!initialized || !db || !sdkFs || !user) return;
-  const ref = sdkFs.doc(db, "users", user.uid);
-  const snap = await sdkFs.getDoc(ref);
-  const payload = buildUserDocPayload(user, state, !snap.exists());
-  if (snap.exists()) {
-    await sdkFs.updateDoc(ref, payload);
-  } else {
-    await sdkFs.setDoc(ref, payload);
-  }
+  if (!initialized || !db || !sdkFs || !user) return null;
+  return ensureUserProfile(user, state);
 }
 
 export async function syncNoteToCloud(user, note) {

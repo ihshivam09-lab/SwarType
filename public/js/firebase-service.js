@@ -52,6 +52,13 @@ export async function initFirebase() {
   }
 
   auth = authMod.getAuth(fbApp);
+  if (typeof authMod.setPersistence === "function" && authMod.browserLocalPersistence) {
+    try {
+      await authMod.setPersistence(auth, authMod.browserLocalPersistence);
+    } catch {
+      // Continue with default persistence in restricted WebViews
+    }
+  }
   db = fsMod.getFirestore(fbApp);
   sdkAuth = authMod;
   sdkFs = fsMod;
@@ -67,12 +74,12 @@ export function onAuthChange(callback) {
 }
 
 export async function resolveRedirectResult() {
-  if (!initialized || !auth || !sdkAuth) return null;
+  if (!initialized || !auth || !sdkAuth) return { user: null, error: null };
   try {
     const res = await sdkAuth.getRedirectResult(auth);
-    return res?.user || null;
-  } catch {
-    return null;
+    return { user: res?.user || null, error: null };
+  } catch (error) {
+    return { user: null, error };
   }
 }
 
@@ -87,8 +94,11 @@ export async function signUpWithEmail({ name, email, password }) {
   const cleanName = (name || "").trim().slice(0, 120);
   if (cleanName) {
     await sdkAuth.updateProfile(cred.user, { displayName: cleanName });
+    try {
+      await cred.user.reload();
+    } catch {}
   }
-  return cred.user;
+  return auth.currentUser || cred.user;
 }
 
 export async function signInWithEmail({ email, password }) {
@@ -184,7 +194,24 @@ export async function ensureUserProfile(user, state) {
     await sdkFs.setDoc(ref, payload);
     return payload;
   }
-  return snap.data();
+  const existing = snap.data() || {};
+  const nextDisplayName = String(user.displayName || existing.displayName || "").slice(0, 120);
+  const nextPhoto = user.photoURL && /^https?:\/\//i.test(user.photoURL)
+    ? user.photoURL.slice(0, 1024)
+    : String(existing.photoURL || "").slice(0, 1024);
+  const nextEmail = String(user.email || existing.email || "user@swartype.app").slice(0, 254);
+
+  const mergedPayload = buildUserDocPayload(
+    { uid: user.uid, email: nextEmail, displayName: nextDisplayName, photoURL: nextPhoto },
+    state,
+    false
+  );
+  // Preserve original createdAt if present
+  if (existing.createdAt !== undefined) {
+    mergedPayload.createdAt = existing.createdAt;
+  }
+  await sdkFs.setDoc(ref, mergedPayload, { merge: true });
+  return mergedPayload;
 }
 
 export async function syncProfileToCloud(user, state) {

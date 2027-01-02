@@ -146,8 +146,8 @@
     </div>
   </section>
 
-  <!-- Main App Shell -->
-  <main class="app-shell" id="mainAppShell">
+  <!-- Main App Shell (strictly hidden until signed in) -->
+  <main class="app-shell" id="mainAppShell" hidden>
     <div id="errorBanner" class="status-banner" hidden role="alert">
       <div>
         <strong>Voice helper paused</strong>
@@ -553,8 +553,8 @@
     </section>
   </main>
 
-  <!-- Minimal Bottom Navigation Bar (4 Tabs) -->
-  <nav class="bottom-nav" id="bottomNavBar" role="tablist" aria-label="Main navigation">
+  <!-- Minimal Bottom Navigation Bar (4 Tabs, hidden until signed in) -->
+  <nav class="bottom-nav" id="bottomNavBar" role="tablist" aria-label="Main navigation" hidden>
     <button type="button" class="nav-item" role="tab" id="nav-home" data-tab="home" aria-selected="true">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 10v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V10"/></svg>
       <span>Home</span>

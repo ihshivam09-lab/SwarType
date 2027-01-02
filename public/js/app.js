@@ -264,9 +264,10 @@ function ensureLegalAccepted() {
 }
 
 function updateAppChromeVisibility() {
-  const blocking =
-    ($("onboardingOverlay") && !$("onboardingOverlay").hidden) ||
-    ($("authOverlay") && !$("authOverlay").hidden);
+  const onboardingOpen = Boolean($("onboardingOverlay") && !$("onboardingOverlay").hidden);
+  const authOpen = Boolean($("authOverlay") && !$("authOverlay").hidden);
+  const blocking = onboardingOpen || authOpen || !currentAuthUser;
+  if ($("mainAppShell")) $("mainAppShell").hidden = Boolean(blocking);
   if ($("bottomNavBar")) $("bottomNavBar").hidden = Boolean(blocking);
 }
 
@@ -359,18 +360,20 @@ function updateAccountCard() {
   }
 
   const displayName = currentAuthUser.displayName || currentAuthUser.email?.split("@")[0] || "Swar User";
+  const shortUid = currentAuthUser.uid ? `${String(currentAuthUser.uid).slice(0, 8)}…` : "";
   nameEl.textContent = displayName;
   emailEl.textContent = currentAuthUser.email || "";
+  emailEl.title = currentAuthUser.uid ? `User ID: ${currentAuthUser.uid}` : "";
   if (currentAuthUser.photoURL && /^https:\/\//i.test(currentAuthUser.photoURL)) {
     const img = document.createElement("img");
     img.src = currentAuthUser.photoURL;
-    img.alt = "";
+    img.alt = displayName;
     img.referrerPolicy = "no-referrer";
     avatarEl.replaceChildren(img);
   } else {
     avatarEl.textContent = displayName.charAt(0).toUpperCase();
   }
-  badgeEl.textContent = "Synced with Cloud Firestore";
+  badgeEl.textContent = shortUid ? `Synced · ID ${shortUid}` : "Synced with Cloud Firestore";
   badgeEl.classList.add("ok");
   if (signOutBtn) signOutBtn.textContent = "Sign out";
   if (syncBtn) syncBtn.disabled = false;
@@ -1578,15 +1581,26 @@ async function init() {
   setAuthMode("signin");
   syncLegalCheckboxUi();
 
+  // IMMEDIATELY enforce exact flow before any network call:
+  // 3 Intro Pages -> Sign In / Sign Up -> Home (Home NEVER flashes before login)
+  if (!state.onboardingSeen) {
+    openOnboarding();
+  } else {
+    showAuthGate();
+  }
+  updateAppChromeVisibility();
+
   // Initialize Firebase auth state (if project keys are configured)
-  let hasResolvedAuth = false;
   if (isCloudAvailable()) {
     try {
       await initFirebase();
-      const redirectUser = await resolveRedirectResult();
+      const { user: redirectUser, error: redirectError } = await resolveRedirectResult();
+      if (redirectError) {
+        setAuthNotice(friendlyAuthError(redirectError), true);
+      }
       if (redirectUser) {
         await handleSignedIn(redirectUser);
-        hasResolvedAuth = true;
+        toast("Signed in with Google");
       }
       onAuthChange((user) => {
         if (user) {
@@ -1600,19 +1614,9 @@ async function init() {
             showAuthGate();
           }
         }
-        hasResolvedAuth = true;
       });
     } catch (err) {
-      void err;
-    }
-  }
-
-  // Exact flow: 3 Intro Pages -> Sign In / Sign Up -> Home
-  if (!hasResolvedAuth) {
-    if (!state.onboardingSeen) {
-      openOnboarding();
-    } else if (!currentAuthUser) {
-      showAuthGate();
+      setAuthNotice(friendlyAuthError(err), true);
     }
   }
 

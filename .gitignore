@@ -26,3 +26,9 @@ android/local.properties
 *.jks
 *.keystore
 
+# BLA temporary hardening outputs
+.bla-hardened/
+.bla-state/
+.blarc
+electron/stage/
+

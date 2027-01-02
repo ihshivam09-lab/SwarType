@@ -1,0 +1,21 @@
+{
+  "$schema": "https://bla.tools/schemas/bla.config.v1.json",
+  "input": "./dist",
+  "intensity": "balanced",
+  "emitManifest": false,
+  "llmDirectives": false,
+  "honeySourceMaps": true,
+  "minDefenseScore": 85,
+  "weaveDecoys": false,
+  "selfSeal": false,
+  "browserSelfSeal": false,
+  "sidecarEntangle": false,
+  "exclude": [
+    "android/**",
+    "tinyasr/**",
+    "electron/**",
+    "scripts/**",
+    "api/**"
+  ],
+  "seed": "bla-d30e13e0edbc450bde3a7f544ad36528"
+}

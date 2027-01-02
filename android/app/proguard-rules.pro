@@ -1,21 +1,30 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Swar Type Release R8 / ProGuard Hardening Rules
+# Obfuscates & shrinks Android Java/Kotlin bytecode while preserving Capacitor reflection hooks.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+-renamesourcefileattribute SourceFile
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Capacitor core & plugin bridge annotations/methods
+-keep class com.getcapacitor.** { *; }
+-keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
+-keepclassmembers class * extends com.getcapacitor.Plugin {
+    @com.getcapacitor.PluginMethod public *;
+    @com.getcapacitor.annotation.PermissionCallback public *;
+    @com.getcapacitor.annotation.ActivityCallback public *;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Swar Type Android components referenced by AndroidManifest.xml
+-keep class com.swartype.app.MainActivity { *; }
+-keep class com.swartype.app.VoiceOverlayPlugin { *; }
+-keep class com.swartype.app.OverlayService { *; }
+-keep class com.swartype.app.VoiceAccessibilityService { *; }
+-keep class com.swartype.app.BootReceiver { *; }
+
+# Keep WebView JavaScript interfaces
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Suppress harmless warnings from optional dependencies
+-dontwarn com.getcapacitor.**
+-dontwarn org.apache.cordova.**

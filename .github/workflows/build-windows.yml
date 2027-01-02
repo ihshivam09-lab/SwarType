@@ -8,6 +8,7 @@ on:
       - "public/**"
       - "electron/**"
       - "scripts/**"
+      - "bla.config.json"
       - "package.json"
       - ".github/workflows/build-windows.yml"
   workflow_dispatch:
@@ -34,8 +35,11 @@ jobs:
       - name: Install web dependencies
         run: npm ci
 
-      - name: Build Swar Type web bundle
+      - name: Build & BLA-harden Swar Type web bundle
         run: npm run build
+
+      - name: BLA-harden Electron main & preload scripts
+        run: node scripts/harden-electron.mjs --apply-ci
 
       - name: Install Electron desktop dependencies
         working-directory: electron

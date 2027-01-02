@@ -4,9 +4,11 @@ import android.accessibilityservice.AccessibilityService;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.accessibility.AccessibilityEvent;
@@ -18,14 +20,45 @@ import java.lang.ref.WeakReference;
 import java.util.List;
 
 /**
- * System-wide auto-paste Accessibility Service for Swar Type.
- * Finds the currently focused editable text field in any active app and injects spoken text
- * directly via ACTION_SET_TEXT or ACTION_PASTE, with clipboard + "Copied!" toast fallback.
+ * System-wide auto-listen and live auto-typing Accessibility Service for Swar Type.
+ *
+ * - Whenever Swar Type's floating bubble is visible and the user taps/focuses any non-password
+ *   text box in another app, automatically starts voice listening via VoiceOverlayPlugin.
+ * - Streams spoken text live into that active text box using an anchored replacement session
+ *   so words type continuously without duplicating or erasing existing text.
+ * - Stops auto-listening when the user leaves the text box or switches away.
  */
 public class VoiceAccessibilityService extends AccessibilityService {
 
+    private static final long TRIGGER_COOLDOWN_MS = 750L;
+    private static final long STOP_GRACE_MS = 1200L;
+
     private static WeakReference<VoiceAccessibilityService> sInstance = new WeakReference<>(null);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    // Auto-listen tracking
+    private boolean autoListenActive = false;
+    private long lastTriggerAtMs = 0L;
+    private String lastActivePackage = "";
+
+    // Anchored live-typing session state
+    private boolean sessionActive = false;
+    private String sessionBefore = "";
+    private String sessionAfter = "";
+    private String sessionLastInserted = "";
+    private String sessionPackage = "";
+
+    private final Runnable checkFocusLostRunnable = () -> {
+        if (!autoListenActive) return;
+        if (!OverlayService.isRunning() || !OverlayService.isAlwaysOnEnabled(this)) {
+            stopAutoListen();
+            return;
+        }
+        AccessibilityNodeInfo editable = findFocusedEditable();
+        if (editable == null || editable.isPassword()) {
+            stopAutoListen();
+        }
+    };
 
     @Override
     protected void onServiceConnected() {
@@ -35,16 +68,112 @@ public class VoiceAccessibilityService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // Focus lookup runs lazily on insertion so zero CPU is wasted during normal browsing.
+        if (event == null) return;
+
+        // Only auto-activate when Swar Type's floating bubble is actively showing on screen.
+        if (!OverlayService.isRunning()
+                || !OverlayService.isAlwaysOnEnabled(this)
+                || !OverlayService.isAutoListenEnabled(this)) {
+            if (autoListenActive) {
+                stopAutoListen();
+            }
+            return;
+        }
+
+        CharSequence pkgCs = event.getPackageName();
+        String pkg = pkgCs != null ? pkgCs.toString() : "";
+        if (pkg.isEmpty()) return;
+
+        // Never hijack taps inside Swar Type itself or system UI overlay/status bar.
+        if (getPackageName().equals(pkg)
+                || "com.android.systemui".equals(pkg)) {
+            return;
+        }
+
+        int eventType = event.getEventType();
+
+        if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+                || eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+            AccessibilityNodeInfo node = resolveEditableFromEvent(event);
+            if (node != null && !node.isPassword()) {
+                MAIN.removeCallbacks(checkFocusLostRunnable);
+                String targetPkg = node.getPackageName() != null ? node.getPackageName().toString() : pkg;
+                if (getPackageName().equals(targetPkg)) return;
+
+                boolean switchedField = !targetPkg.equals(lastActivePackage);
+                long now = SystemClock.elapsedRealtime();
+
+                if (!autoListenActive || switchedField || (now - lastTriggerAtMs) > TRIGGER_COOLDOWN_MS) {
+                    lastTriggerAtMs = now;
+                    lastActivePackage = targetPkg;
+                    if (switchedField) {
+                        resetSessionInternal();
+                    }
+                    captureAnchorFromNode(node, targetPkg);
+                    autoListenActive = true;
+                    OverlayService.updateListeningState(this, true, "Listening…");
+                    VoiceOverlayPlugin.emitEvent("autoListenStart");
+                }
+                return;
+            }
+
+            // User tapped a non-editable view in another app while auto-listening: check shortly after.
+            if (autoListenActive && eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+                if (!isImePackage(pkg)) {
+                    MAIN.removeCallbacks(checkFocusLostRunnable);
+                    MAIN.postDelayed(checkFocusLostRunnable, STOP_GRACE_MS);
+                }
+            }
+        } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (autoListenActive && !isImePackage(pkg)) {
+                // Delay check slightly so keyboard animations / dialogs don't prematurely stop capture.
+                MAIN.removeCallbacks(checkFocusLostRunnable);
+                MAIN.postDelayed(checkFocusLostRunnable, STOP_GRACE_MS);
+            }
+        }
+    }
+
+    private boolean isImePackage(String pkg) {
+        String lower = pkg.toLowerCase();
+        return lower.contains("inputmethod")
+                || lower.contains("keyboard")
+                || lower.contains("gboard")
+                || lower.contains("swiftkey")
+                || lower.contains("honeyboard")
+                || lower.contains("indic");
+    }
+
+    private void stopAutoListen() {
+        autoListenActive = false;
+        MAIN.removeCallbacks(checkFocusLostRunnable);
+        resetSessionInternal();
+        VoiceOverlayPlugin.emitEvent("autoListenStop");
+    }
+
+    private AccessibilityNodeInfo resolveEditableFromEvent(AccessibilityEvent event) {
+        AccessibilityNodeInfo src = null;
+        try {
+            src = event.getSource();
+        } catch (Exception ignored) {}
+        if (isUsableEditable(src)) {
+            return src;
+        }
+        // Many chat apps wrap the EditText inside a clickable container, so inspect active focus too.
+        return findFocusedEditable();
     }
 
     @Override
     public void onInterrupt() {
-        // No persistent speech output to interrupt.
+        autoListenActive = false;
+        MAIN.removeCallbacks(checkFocusLostRunnable);
+        resetSessionInternal();
     }
 
     @Override
     public void onDestroy() {
+        autoListenActive = false;
+        MAIN.removeCallbacks(checkFocusLostRunnable);
+        resetSessionInternal();
         if (sInstance.get() == this) {
             sInstance = new WeakReference<>(null);
         }
@@ -70,70 +199,131 @@ public class VoiceAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    public static void resetLiveSession() {
+        VoiceAccessibilityService svc = sInstance.get();
+        if (svc != null) {
+            svc.resetSessionInternal();
+            svc.autoListenActive = false;
+            MAIN.removeCallbacks(svc.checkFocusLostRunnable);
+        }
+    }
+
+    private void resetSessionInternal() {
+        sessionActive = false;
+        sessionBefore = "";
+        sessionAfter = "";
+        sessionLastInserted = "";
+        sessionPackage = "";
+    }
+
     /**
-     * Inserts spoken text into the currently focused editable input across any app.
-     * Falls back to copying to clipboard + showing a "Copied!" toast if direct paste is blocked.
+     * Inserts spoken text (streaming partial updates or final cleaned text) into the currently
+     * focused editable input across any app.
      *
-     * @return true if inserted directly into an input box, false if copied to clipboard fallback.
+     * @param isLive  true for real-time partial replacement updates while the user is speaking.
+     * @param isFinal true when finalizing the utterance (applies cleaned text & resets session).
+     * @return true if written directly into an input box, false if not written (or copied on final).
      */
-    public static boolean insertTextOrCopy(Context context, String text) {
-        if (text == null || text.trim().isEmpty()) return false;
+    public static boolean updateLiveTextOrCopy(Context context, String text, boolean isLive, boolean isFinal) {
+        if (text == null || text.trim().isEmpty()) {
+            if (isFinal) resetLiveSession();
+            return false;
+        }
         final String clean = text.trim();
 
         VoiceAccessibilityService svc = sInstance.get();
         if (svc != null) {
             try {
-                if (svc.tryInsert(clean)) {
+                boolean ok = svc.trySetLiveText(clean, isLive, isFinal);
+                if (ok) {
+                    if (isFinal) {
+                        svc.resetSessionInternal();
+                    }
                     return true;
                 }
             } catch (Exception ignored) {
-                // Fall through to clipboard fallback.
+                // Fall through to clipboard fallback on final only.
             }
         }
 
-        copyWithToast(context, clean);
+        if (isFinal) {
+            resetLiveSession();
+            copyWithToast(context, clean);
+        }
         return false;
     }
 
-    private boolean tryInsert(String text) {
-        AccessibilityNodeInfo target = findFocusedEditable();
-        if (target == null) return false;
-        if (target.isPassword()) return false;
+    /**
+     * Backwards-compatible final insertion helper.
+     */
+    public static boolean insertTextOrCopy(Context context, String text) {
+        return updateLiveTextOrCopy(context, text, false, true);
+    }
 
-        // 1. Prefer ACTION_SET_TEXT when existing text is safe to append/splice cleanly.
+    private String readRealText(AccessibilityNodeInfo target) {
         CharSequence existing = target.getText();
         String current = existing != null ? existing.toString() : "";
-        boolean showingHint = false;
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             CharSequence hint = target.getHintText();
-            showingHint = target.isShowingHintText()
-                    || (hint != null && current.contentEquals(hint));
+            if (target.isShowingHintText() || (hint != null && current.contentEquals(hint))) {
+                return "";
+            }
         }
+        return current;
+    }
 
-        String combined;
-        int cursorPos;
+    private void captureAnchorFromNode(AccessibilityNodeInfo target, String pkg) {
+        String current = readRealText(target);
         int selStart = target.getTextSelectionStart();
         int selEnd = target.getTextSelectionEnd();
-
-        if (showingHint || current.isEmpty()) {
-            combined = text;
-            cursorPos = combined.length();
-        } else if (selStart >= 0 && selEnd >= selStart && selEnd <= current.length()) {
-            String before = current.substring(0, selStart);
-            String after = current.substring(selEnd);
-            String leadSpace = (!before.isEmpty() && !Character.isWhitespace(before.charAt(before.length() - 1))) ? " " : "";
-            String trailSpace = (!after.isEmpty() && !Character.isWhitespace(after.charAt(0))) ? " " : "";
-            combined = before + leadSpace + text + trailSpace + after;
-            cursorPos = (before + leadSpace + text).length();
+        if (selStart >= 0 && selEnd >= selStart && selEnd <= current.length()) {
+            sessionBefore = current.substring(0, selStart);
+            sessionAfter = current.substring(selEnd);
         } else {
-            String leadSpace = !Character.isWhitespace(current.charAt(current.length() - 1)) ? " " : "";
-            combined = current + leadSpace + text;
-            cursorPos = combined.length();
+            sessionBefore = current;
+            sessionAfter = "";
         }
+        sessionLastInserted = "";
+        sessionPackage = pkg != null ? pkg : "";
+        sessionActive = true;
+    }
+
+    private boolean trySetLiveText(String text, boolean isLive, boolean isFinal) {
+        AccessibilityNodeInfo target = findFocusedEditable();
+        if (target == null || target.isPassword()) return false;
+
+        String pkg = target.getPackageName() != null ? target.getPackageName().toString() : "";
+        String current = readRealText(target);
+
+        boolean needsNewAnchor = !sessionActive || (!sessionPackage.isEmpty() && !sessionPackage.equals(pkg));
+
+        // If user hit Send or cleared the box mid-dictation, start fresh instead of resurrecting old text!
+        if (!needsNewAnchor && !sessionLastInserted.isEmpty()) {
+            if (current.isEmpty()) {
+                needsNewAnchor = true;
+            } else if (!current.startsWith(sessionBefore)) {
+                needsNewAnchor = true;
+            }
+        }
+
+        if (needsNewAnchor) {
+            captureAnchorFromNode(target, pkg);
+        }
+
+        String leadSpace = (!sessionBefore.isEmpty()
+                && !Character.isWhitespace(sessionBefore.charAt(sessionBefore.length() - 1)))
+                ? " " : "";
+        String trailSpace = (!sessionAfter.isEmpty()
+                && !Character.isWhitespace(sessionAfter.charAt(0)))
+                ? " " : "";
+
+        String combined = sessionBefore + leadSpace + text + trailSpace + sessionAfter;
+        int cursorPos = (sessionBefore + leadSpace + text).length();
 
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, combined);
         if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            sessionLastInserted = text;
             Bundle sel = new Bundle();
             sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursorPos);
             sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursorPos);
@@ -141,18 +331,24 @@ public class VoiceAccessibilityService extends AccessibilityService {
             return true;
         }
 
-        // 2. Fallback: copy into clipboard and invoke ACTION_PASTE (works in many WebViews & chat apps).
-        copySilent(this, text);
-        return target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+        // Only invoke clipboard + paste fallback on final commit (never hijack clipboard while streaming).
+        if (isFinal) {
+            copySilent(this, text);
+            return target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+        }
+        return false;
     }
 
     private AccessibilityNodeInfo findFocusedEditable() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root != null) {
-            AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (isUsableEditable(focused)) return focused;
-            AccessibilityNodeInfo found = searchEditable(root);
-            if (found != null) return found;
+            CharSequence rootPkg = root.getPackageName();
+            if (rootPkg == null || !getPackageName().contentEquals(rootPkg)) {
+                AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (isUsableEditable(focused)) return focused;
+                AccessibilityNodeInfo found = searchEditable(root);
+                if (found != null) return found;
+            }
         }
 
         List<AccessibilityWindowInfo> windows = getWindows();
@@ -171,7 +367,7 @@ public class VoiceAccessibilityService extends AccessibilityService {
 
     private AccessibilityNodeInfo searchEditable(AccessibilityNodeInfo node) {
         if (node == null) return null;
-        if (node.isEditable() && node.isFocused()) return node;
+        if (node.isEditable() && node.isFocused() && node.isVisibleToUser()) return node;
         int count = node.getChildCount();
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo found = searchEditable(node.getChild(i));

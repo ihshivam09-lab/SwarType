@@ -13,8 +13,11 @@ import {
   requestBatteryUnrestricted,
   setFloatingBubble,
   setBubbleAlwaysOn,
+  setAutoListenOnFocus,
   resetBubblePosition,
   updateBubbleState,
+  updateLiveSystemText,
+  resetLiveSystemSession,
   autoInsertSystemText,
   bindBubbleListeners,
 } from "./native-bridge.js";
@@ -234,6 +237,31 @@ function switchNotesSub(sub) {
   });
 }
 
+// ---------- Live System Typing State (Android auto-listen) ----------
+let autoFocusActive = false;
+let livePushTimer = null;
+let lastLiveText = "";
+
+function clearLivePushTimer() {
+  if (livePushTimer) {
+    clearTimeout(livePushTimer);
+    livePushTimer = null;
+  }
+}
+
+function scheduleLiveSystemPush(text) {
+  if (!isNativeAndroid() || meetingRecording || !text) return;
+  if (text === lastLiveText) return;
+  lastLiveText = text;
+  clearLivePushTimer();
+  livePushTimer = setTimeout(() => {
+    livePushTimer = null;
+    if (engine.recording && lastLiveText) {
+      updateLiveSystemText(lastLiveText, false);
+    }
+  }, 150);
+}
+
 // ---------- Offline Voice Engine (existing engine kept intact) ----------
 const engine = new VoiceEngine({
   onStatus: (msg, kind) => setStatusUI(msg, kind),
@@ -283,22 +311,28 @@ const engine = new VoiceEngine({
     if (!isRec) {
       $("homeLivePreview").textContent = "";
       setVoiceLevel(0);
+      clearLivePushTimer();
     }
-    updateBubbleState(isRec, isRec ? "Listening…" : "Swar Type");
+    updateBubbleState(isRec, isRec ? "Listening…" : "Speak");
   },
-  onTranscriptUpdate: ({ openText, tailText }) => {
-    const live = [openText, tailText].filter(Boolean).join(" ").trim();
+  onTranscriptUpdate: ({ frozenText, openText, tailText }) => {
+    const live = [frozenText, openText, tailText].filter(Boolean).join(" ").trim();
     if (!live) return;
     $("homeLivePreview").textContent = live;
     const st = $("speakTranscript");
     st.textContent = live;
     st.classList.remove("has-final");
+    scheduleLiveSystemPush(live);
   },
   onLanguageSwitch: (lang) => {
     syncHeroPills();
     toast(`Switched to ${engine.langName(lang).split(" ")[0]}`);
   },
   onStopped: async ({ text, lang }) => {
+    clearLivePushTimer();
+    const hadLive = Boolean(lastLiveText);
+    lastLiveText = "";
+    autoFocusActive = false;
     if (meetingRecording) {
       meetingRecording = false;
       $("meetingRecordBtn").textContent = "Record";
@@ -307,8 +341,9 @@ const engine = new VoiceEngine({
       return;
     }
     if (text?.trim()) {
-      await commitUtterance(text, lang, state.quickMode, false);
+      await commitUtterance(text, lang, state.quickMode, false, hadLive);
     } else {
+      if (isNativeAndroid()) resetLiveSystemSession();
       setStatusUI("Offline voice • Ready", "ready");
     }
   },
@@ -323,6 +358,10 @@ const engine = new VoiceEngine({
     setStatusUI("Offline voice • Ready", "ready");
   },
   onError: (err) => {
+    clearLivePushTimer();
+    lastLiveText = "";
+    autoFocusActive = false;
+    if (isNativeAndroid()) resetLiveSystemSession();
     toast(err || "Could not start microphone");
     setStatusUI("Tap below to try again", "error");
     meetingRecording = false;
@@ -342,7 +381,7 @@ function formatWithMode(rawText, mode = state.quickMode) {
   });
 }
 
-async function commitUtterance(rawText, lang = "en", mode = state.quickMode, isSample = false) {
+async function commitUtterance(rawText, lang = "en", mode = state.quickMode, isSample = false, wasStreamingLive = false) {
   const res = formatWithMode(rawText, mode);
   const out = res.cleaned || rawText.trim();
 
@@ -382,7 +421,7 @@ async function commitUtterance(rawText, lang = "en", mode = state.quickMode, isS
     navigator.clipboard.writeText(out).catch(() => {});
   }
   if (isNativeAndroid()) {
-    const ins = await autoInsertSystemText(out);
+    const ins = wasStreamingLive ? await updateLiveSystemText(out, true) : await autoInsertSystemText(out);
     if (ins?.inserted) toast("Typed & copied");
     else toast("Copied! Ready to paste");
   } else {
@@ -684,6 +723,7 @@ async function refreshNativeCard() {
   const alwaysBadge = $("alwaysOnBadge");
   const overlayBadge = $("overlayPermBadge");
   const accessBadge = $("accessPermBadge");
+  const autoListenBadge = $("autoListenBadge");
   const batteryBadge = $("batteryBadge");
   const batteryBtn = $("btnBatteryKeepAlive");
   const enableAllBtn = $("btnEnableAllApps");
@@ -698,6 +738,10 @@ async function refreshNativeCard() {
     overlayBadge.classList.remove("ok");
     accessBadge.textContent = "Clipboard ready on web";
     accessBadge.classList.add("ok");
+    if (autoListenBadge) {
+      autoListenBadge.textContent = "Available in Android app";
+      autoListenBadge.classList.remove("ok");
+    }
     if (batteryBadge) {
       batteryBadge.textContent = "Android app feature";
       batteryBadge.classList.remove("ok");
@@ -706,6 +750,7 @@ async function refreshNativeCard() {
     if (enableAllBtn) enableAllBtn.textContent = "Android app feature";
     if (resetBtn) resetBtn.disabled = true;
     if ($("toggleBubbleAlwaysOn")) $("toggleBubbleAlwaysOn").checked = false;
+    if ($("toggleAutoListenFocus")) $("toggleAutoListenFocus").checked = false;
     $("toggleOverlayPerm").checked = false;
     $("toggleAccessPerm").checked = state.autoCopy;
     return;
@@ -733,6 +778,24 @@ async function refreshNativeCard() {
   accessBadge.textContent = status.accessibilityEnabled ? "Auto-paste on for all apps" : "Enable once in Accessibility";
   accessBadge.classList.toggle("ok", Boolean(status.accessibilityEnabled));
   $("toggleAccessPerm").checked = Boolean(status.accessibilityEnabled);
+
+  if (autoListenBadge) {
+    const ready = Boolean(status.autoListenOnFocus && status.accessibilityEnabled && status.overlayGranted && status.alwaysOn);
+    if (ready) {
+      autoListenBadge.textContent = "Active while bubble is on";
+      autoListenBadge.classList.add("ok");
+    } else if (!status.autoListenOnFocus) {
+      autoListenBadge.textContent = "Off · Tap bubble manually";
+      autoListenBadge.classList.remove("ok");
+    } else if (!status.accessibilityEnabled) {
+      autoListenBadge.textContent = "Turn on Auto-paste above";
+      autoListenBadge.classList.remove("ok");
+    } else {
+      autoListenBadge.textContent = "Turn on floating bubble";
+      autoListenBadge.classList.remove("ok");
+    }
+  }
+  if ($("toggleAutoListenFocus")) $("toggleAutoListenFocus").checked = Boolean(status.autoListenOnFocus);
 
   if (batteryBadge && batteryBtn) {
     const ok = Boolean(status.batteryUnrestricted);
@@ -1043,6 +1106,24 @@ function bindEvents() {
     refreshNativeCard();
   });
 
+  $("toggleAutoListenFocus")?.addEventListener("change", async (e) => {
+    if (!isNativeAndroid()) {
+      e.target.checked = false;
+      toast("Available inside the Swar Type Android app");
+      return;
+    }
+    const enabled = e.target.checked;
+    const status = await getNativeStatus();
+    await setAutoListenOnFocus(enabled);
+    if (enabled && !status.accessibilityEnabled) {
+      await openAccessibilitySettings();
+      toast("Turn on Swar Type Auto-Type once for all apps");
+    } else {
+      toast(enabled ? "Auto-listen on text box tap is ON" : "Auto-listen turned off");
+    }
+    refreshNativeCard();
+  });
+
   $("btnBatteryKeepAlive")?.addEventListener("click", async () => {
     if (!isNativeAndroid()) {
       toast("Available inside the Swar Type Android app");
@@ -1060,10 +1141,38 @@ function bindEvents() {
 
   if (isNativeAndroid()) {
     bindBubbleListeners({
-      onToggle: () => toggleListening(false),
-      onHoldStart: () => { if (!engine.recording) toggleListening(false); },
-      onHoldStop: () => { if (engine.recording) engine.stopRecording(); },
-      onDismiss: () => refreshNativeCard(),
+      onToggle: () => {
+        autoFocusActive = false;
+        toggleListening(false);
+      },
+      onHoldStart: () => {
+        autoFocusActive = false;
+        if (!engine.recording) toggleListening(false);
+      },
+      onHoldStop: () => {
+        if (engine.recording) engine.stopRecording();
+      },
+      onDismiss: () => {
+        autoFocusActive = false;
+        resetLiveSystemSession();
+        refreshNativeCard();
+      },
+      onAutoListenStart: () => {
+        if (meetingRecording) return;
+        if (!engine.recording) {
+          autoFocusActive = true;
+          lastLiveText = "";
+          toggleListening(false);
+        } else {
+          autoFocusActive = true;
+        }
+      },
+      onAutoListenStop: () => {
+        if (autoFocusActive && engine.recording && !meetingRecording) {
+          autoFocusActive = false;
+          engine.stopRecording();
+        }
+      },
     });
   }
 }

@@ -56,6 +56,7 @@ public class OverlayService extends Service {
 
     private static final String PREFS_NAME = "swartype_overlay_prefs";
     private static final String PREF_ALWAYS_ON = "always_on";
+    private static final String PREF_AUTO_LISTEN_ON_FOCUS = "auto_listen_on_focus";
     private static final String PREF_POS_SAVED = "pos_saved";
     private static final String PREF_POS_X = "pos_x";
     private static final String PREF_POS_Y = "pos_y";
@@ -104,6 +105,25 @@ public class OverlayService extends Service {
 
     public static void setAlwaysOnEnabled(Context ctx, boolean enabled) {
         prefs(ctx).edit().putBoolean(PREF_ALWAYS_ON, enabled).apply();
+    }
+
+    public static boolean isAutoListenEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(PREF_AUTO_LISTEN_ON_FOCUS, true);
+    }
+
+    public static void setAutoListenEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(PREF_AUTO_LISTEN_ON_FOCUS, enabled).apply();
+    }
+
+    public static void updateListeningState(Context ctx, boolean listening, String label) {
+        if (ctx == null || !sRunning) return;
+        Intent intent = new Intent(ctx, OverlayService.class);
+        intent.setAction(ACTION_UPDATE);
+        intent.putExtra(EXTRA_LISTENING, listening);
+        intent.putExtra(EXTRA_LABEL, label);
+        try {
+            ctx.startService(intent);
+        } catch (Exception ignored) {}
     }
 
     public static void resetSavedPosition(Context ctx) {

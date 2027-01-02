@@ -24,6 +24,7 @@ export async function getNativeStatus() {
       micGranted: false,
       overlayRunning: false,
       alwaysOn: false,
+      autoListenOnFocus: false,
       batteryUnrestricted: true,
     };
   }
@@ -38,6 +39,7 @@ export async function getNativeStatus() {
       micGranted: false,
       overlayRunning: false,
       alwaysOn: false,
+      autoListenOnFocus: false,
       batteryUnrestricted: true,
     };
   }
@@ -76,6 +78,12 @@ export async function setBubbleAlwaysOn(enabled) {
   return plugin.setAlwaysOn({ enabled: Boolean(enabled) });
 }
 
+export async function setAutoListenOnFocus(enabled) {
+  const plugin = getPlugin();
+  if (!plugin || typeof plugin.setAutoListenOnFocus !== "function") return null;
+  return plugin.setAutoListenOnFocus({ enabled: Boolean(enabled) });
+}
+
 export async function resetBubblePosition() {
   const plugin = getPlugin();
   if (!plugin || typeof plugin.resetOverlayPosition !== "function") return null;
@@ -90,21 +98,48 @@ export async function updateBubbleState(listening, label) {
   } catch {}
 }
 
-export async function autoInsertSystemText(text) {
+export async function updateLiveSystemText(text, isFinal = false) {
   const plugin = getPlugin();
   if (!plugin || !text) return { inserted: false, copied: false };
   try {
-    return await plugin.insertText({ text });
+    return await plugin.insertText({ text, live: true, final: Boolean(isFinal) });
   } catch {
     return { inserted: false, copied: false };
   }
 }
 
-export function bindBubbleListeners({ onToggle, onHoldStart, onHoldStop, onDismiss } = {}) {
+export async function resetLiveSystemSession() {
+  const plugin = getPlugin();
+  if (!plugin || typeof plugin.resetLiveSession !== "function") return;
+  try {
+    await plugin.resetLiveSession();
+  } catch {}
+}
+
+export async function autoInsertSystemText(text) {
+  const plugin = getPlugin();
+  if (!plugin || !text) return { inserted: false, copied: false };
+  try {
+    return await plugin.insertText({ text, live: false, final: true });
+  } catch {
+    return { inserted: false, copied: false };
+  }
+}
+
+export function bindBubbleListeners({
+  onToggle,
+  onHoldStart,
+  onHoldStop,
+  onDismiss,
+  onAutoListenStart,
+  onAutoListenStop,
+} = {}) {
   const plugin = getPlugin();
   if (!plugin || typeof plugin.addListener !== "function") return;
   if (onToggle) plugin.addListener("bubbleToggle", () => onToggle());
   if (onHoldStart) plugin.addListener("bubbleHoldStart", () => onHoldStart());
   if (onHoldStop) plugin.addListener("bubbleHoldStop", () => onHoldStop());
   if (onDismiss) plugin.addListener("overlayDismissed", () => onDismiss());
+  if (onAutoListenStart) plugin.addListener("autoListenStart", () => onAutoListenStart());
+  if (onAutoListenStop) plugin.addListener("autoListenStop", () => onAutoListenStop());
 }

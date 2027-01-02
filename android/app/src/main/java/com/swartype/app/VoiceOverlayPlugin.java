@@ -71,6 +71,7 @@ public class VoiceOverlayPlugin extends Plugin {
         ret.put("micGranted", getPermissionState("microphone") == PermissionState.GRANTED);
         ret.put("overlayRunning", OverlayService.isRunning());
         ret.put("alwaysOn", OverlayService.isAlwaysOnEnabled(ctx));
+        ret.put("autoListenOnFocus", OverlayService.isAutoListenEnabled(ctx));
         ret.put("batteryUnrestricted", isBatteryUnrestricted(ctx));
         return ret;
     }
@@ -230,12 +231,33 @@ public class VoiceOverlayPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setAutoListenOnFocus(PluginCall call) {
+        Context ctx = getContext();
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+        OverlayService.setAutoListenEnabled(ctx, enabled);
+        if (!enabled) {
+            VoiceAccessibilityService.resetLiveSession();
+        }
+        JSObject res = buildStatusObject();
+        res.put("autoListenOnFocus", enabled);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void resetLiveSession(PluginCall call) {
+        VoiceAccessibilityService.resetLiveSession();
+        call.resolve();
+    }
+
+    @PluginMethod
     public void insertText(PluginCall call) {
         String text = call.getString("text", "");
-        boolean inserted = VoiceAccessibilityService.insertTextOrCopy(getContext(), text);
+        boolean isLive = Boolean.TRUE.equals(call.getBoolean("live", false));
+        boolean isFinal = !isLive || Boolean.TRUE.equals(call.getBoolean("final", false));
+        boolean inserted = VoiceAccessibilityService.updateLiveTextOrCopy(getContext(), text, isLive, isFinal);
         JSObject ret = new JSObject();
         ret.put("inserted", inserted);
-        ret.put("copied", !inserted);
+        ret.put("copied", isFinal && !inserted);
         call.resolve(ret);
     }
 }

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
 
 import com.getcapacitor.JSObject;
@@ -56,6 +57,12 @@ public class VoiceOverlayPlugin extends Plugin {
         }
     }
 
+    private boolean isBatteryUnrestricted(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        return pm == null || pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+    }
+
     private JSObject buildStatusObject() {
         Context ctx = getContext();
         JSObject ret = new JSObject();
@@ -63,6 +70,8 @@ public class VoiceOverlayPlugin extends Plugin {
         ret.put("accessibilityEnabled", VoiceAccessibilityService.isEnabled(ctx));
         ret.put("micGranted", getPermissionState("microphone") == PermissionState.GRANTED);
         ret.put("overlayRunning", OverlayService.isRunning());
+        ret.put("alwaysOn", OverlayService.isAlwaysOnEnabled(ctx));
+        ret.put("batteryUnrestricted", isBatteryUnrestricted(ctx));
         return ret;
     }
 
@@ -88,6 +97,8 @@ public class VoiceOverlayPlugin extends Plugin {
     @PluginMethod
     public void requestOverlayPermission(PluginCall call) {
         Context ctx = getContext();
+        // Once the user enables overlay permission, default always-on to true so it stays visible everywhere.
+        OverlayService.setAlwaysOnEnabled(ctx, true);
         if (!Settings.canDrawOverlays(ctx)) {
             Intent intent = new Intent(
                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -109,12 +120,67 @@ public class VoiceOverlayPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void requestIgnoreBatteryOptimizations(PluginCall call) {
+        Context ctx = getContext();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isBatteryUnrestricted(ctx)) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+            } catch (Exception ignored) {
+                try {
+                    Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(fallback);
+                } catch (Exception ignored2) {}
+            }
+        }
+        call.resolve(buildStatusObject());
+    }
+
+    @PluginMethod
+    public void setAlwaysOn(PluginCall call) {
+        Context ctx = getContext();
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+        OverlayService.setAlwaysOnEnabled(ctx, enabled);
+        if (enabled && Settings.canDrawOverlays(ctx)) {
+            OverlayService.ensureRunning(ctx);
+        } else if (!enabled) {
+            Intent intent = new Intent(ctx, OverlayService.class);
+            intent.setAction(OverlayService.ACTION_STOP);
+            intent.putExtra(OverlayService.EXTRA_USER_STOP, true);
+            try {
+                ctx.startService(intent);
+            } catch (Exception ignored) {}
+        }
+        JSObject res = buildStatusObject();
+        res.put("alwaysOn", enabled);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void resetOverlayPosition(PluginCall call) {
+        Context ctx = getContext();
+        OverlayService.resetSavedPosition(ctx);
+        if (OverlayService.isRunning()) {
+            Intent intent = new Intent(ctx, OverlayService.class);
+            intent.setAction(OverlayService.ACTION_RESET_POSITION);
+            try {
+                ctx.startService(intent);
+            } catch (Exception ignored) {}
+        }
+        call.resolve(buildStatusObject());
+    }
+
+    @PluginMethod
     public void startOverlay(PluginCall call) {
         Context ctx = getContext();
         if (!Settings.canDrawOverlays(ctx)) {
             call.reject("Overlay permission not granted");
             return;
         }
+        OverlayService.setAlwaysOnEnabled(ctx, true);
         Intent intent = new Intent(ctx, OverlayService.class);
         intent.setAction(OverlayService.ACTION_START);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -124,30 +190,42 @@ public class VoiceOverlayPlugin extends Plugin {
         }
         JSObject res = buildStatusObject();
         res.put("overlayRunning", true);
+        res.put("alwaysOn", true);
         call.resolve(res);
     }
 
     @PluginMethod
     public void stopOverlay(PluginCall call) {
         Context ctx = getContext();
+        OverlayService.setAlwaysOnEnabled(ctx, false);
         Intent intent = new Intent(ctx, OverlayService.class);
         intent.setAction(OverlayService.ACTION_STOP);
-        ctx.startService(intent);
+        intent.putExtra(OverlayService.EXTRA_USER_STOP, true);
+        try {
+            ctx.startService(intent);
+        } catch (Exception ignored) {}
         JSObject res = buildStatusObject();
         res.put("overlayRunning", false);
+        res.put("alwaysOn", false);
         call.resolve(res);
     }
 
     @PluginMethod
     public void updateOverlayState(PluginCall call) {
         Context ctx = getContext();
+        if (!OverlayService.isRunning()) {
+            call.resolve();
+            return;
+        }
         boolean listening = Boolean.TRUE.equals(call.getBoolean("listening", false));
         String label = call.getString("label", listening ? "Listening…" : "Speak");
         Intent intent = new Intent(ctx, OverlayService.class);
         intent.setAction(OverlayService.ACTION_UPDATE);
         intent.putExtra(OverlayService.EXTRA_LISTENING, listening);
         intent.putExtra(OverlayService.EXTRA_LABEL, label);
-        ctx.startService(intent);
+        try {
+            ctx.startService(intent);
+        } catch (Exception ignored) {}
         call.resolve();
     }
 

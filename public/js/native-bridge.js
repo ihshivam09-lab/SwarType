@@ -17,13 +17,29 @@ export function isNativeAndroid() {
 export async function getNativeStatus() {
   const plugin = getPlugin();
   if (!plugin) {
-    return { available: false, overlayGranted: false, accessibilityEnabled: false, micGranted: false, overlayRunning: false };
+    return {
+      available: false,
+      overlayGranted: false,
+      accessibilityEnabled: false,
+      micGranted: false,
+      overlayRunning: false,
+      alwaysOn: false,
+      batteryUnrestricted: true,
+    };
   }
   try {
     const status = await plugin.getPermissionStatus();
     return { available: true, ...status };
   } catch {
-    return { available: false, overlayGranted: false, accessibilityEnabled: false, micGranted: false, overlayRunning: false };
+    return {
+      available: false,
+      overlayGranted: false,
+      accessibilityEnabled: false,
+      micGranted: false,
+      overlayRunning: false,
+      alwaysOn: false,
+      batteryUnrestricted: true,
+    };
   }
 }
 
@@ -42,10 +58,28 @@ export async function openAccessibilitySettings() {
   return plugin.openAccessibilitySettings();
 }
 
+export async function requestBatteryUnrestricted() {
+  const plugin = getPlugin();
+  if (!plugin || typeof plugin.requestIgnoreBatteryOptimizations !== "function") return null;
+  return plugin.requestIgnoreBatteryOptimizations();
+}
+
 export async function setFloatingBubble(enabled) {
   const plugin = getPlugin();
   if (!plugin) return null;
   return enabled ? plugin.startOverlay() : plugin.stopOverlay();
+}
+
+export async function setBubbleAlwaysOn(enabled) {
+  const plugin = getPlugin();
+  if (!plugin || typeof plugin.setAlwaysOn !== "function") return null;
+  return plugin.setAlwaysOn({ enabled: Boolean(enabled) });
+}
+
+export async function resetBubblePosition() {
+  const plugin = getPlugin();
+  if (!plugin || typeof plugin.resetOverlayPosition !== "function") return null;
+  return plugin.resetOverlayPosition();
 }
 
 export async function updateBubbleState(listening, label) {

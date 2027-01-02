@@ -291,15 +291,32 @@
         <div style="width:40px" aria-hidden="true"></div>
       </div>
 
-      <!-- 2-Toggle Android System-Wide Floating Bubble & Auto-Paste Card -->
+      <!-- Android System-Wide Floating Bubble & Auto-Paste Card -->
       <div class="panel-card">
         <h3>Floating bubble &amp; auto-paste</h3>
-        <p class="panel-card-desc">Use the draggable blue mic bubble over WhatsApp, Gmail, or any app on Android.</p>
+        <p class="panel-card-desc">Turn it on once — the draggable blue mic bubble stays in the bottom corner over all apps and your home screen.</p>
+
+        <div class="row-inline">
+          <button type="button" class="soft-btn" id="btnEnableAllApps">Enable for all apps</button>
+          <button type="button" class="soft-btn" id="resetBubblePosBtn">Bottom corner</button>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-text">
+            <strong>Always show bubble</strong>
+            <small>Keep the bubble on screen when Swar Type is minimized or on your home screen. Drag it to any corner.</small>
+            <span class="perm-badge" id="alwaysOnBadge">Android app feature</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggleBubbleAlwaysOn" checked>
+            <span class="switch-track"></span>
+          </label>
+        </div>
 
         <div class="setting-row">
           <div class="setting-text">
             <strong>Floating mic bubble</strong>
-            <small>Allow Swar Type to show a quick mic button over other apps.</small>
+            <small>Allow Swar Type to show over WhatsApp, Gmail, Chrome, and all other apps at once.</small>
             <span class="perm-badge" id="overlayPermBadge">Android app feature</span>
           </div>
           <label class="switch">
@@ -311,13 +328,22 @@
         <div class="setting-row">
           <div class="setting-text">
             <strong>Auto-paste into any box</strong>
-            <small>Insert spoken text where your cursor is, with clipboard fallback.</small>
+            <small>One-time switch so spoken text inserts into every app, with clipboard fallback.</small>
             <span class="perm-badge" id="accessPermBadge">Clipboard ready on web</span>
           </div>
           <label class="switch">
             <input type="checkbox" id="toggleAccessPerm">
             <span class="switch-track"></span>
           </label>
+        </div>
+
+        <div class="setting-row" id="batteryKeepAliveRow">
+          <div class="setting-text">
+            <strong>Keep active in background</strong>
+            <small>Stop Android from hiding the bubble when you minimize the app.</small>
+            <span class="perm-badge" id="batteryBadge">Recommended on Android</span>
+          </div>
+          <button type="button" class="soft-btn" id="btnBatteryKeepAlive">Allow</button>
         </div>
       </div>
 

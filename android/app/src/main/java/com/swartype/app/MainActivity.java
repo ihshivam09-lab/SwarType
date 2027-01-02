@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.webkit.PermissionRequest;
 import android.webkit.WebSettings;
@@ -16,7 +17,7 @@ import com.getcapacitor.BridgeWebChromeClient;
 
 /**
  * MainActivity configured for hardware acceleration, WebAssembly, IndexedDB offline storage,
- * runtime microphone permissions in WebView, and the VoiceOverlay native plugin.
+ * runtime microphone permissions in WebView, and always-on floating bubble persistence.
  */
 public class MainActivity extends BridgeActivity {
 
@@ -62,6 +63,49 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
             });
+        }
+    }
+
+    private void ensureBubbleIfEnabled() {
+        if (OverlayService.isAlwaysOnEnabled(this) && Settings.canDrawOverlays(this)) {
+            OverlayService.ensureRunning(this);
+        }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        ensureBubbleIfEnabled();
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // Guarantee the floating bubble is up as soon as the user minimizes or hits Home.
+        ensureBubbleIfEnabled();
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        // Keep the WebView JS timer responsive when the floating bubble is active over another app.
+        if (OverlayService.isRunning() || (OverlayService.isAlwaysOnEnabled(this) && Settings.canDrawOverlays(this))) {
+            WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+            if (webView != null) {
+                webView.resumeTimers();
+            }
+        }
+    }
+
+    @Override
+    public void onStop() {
+        ensureBubbleIfEnabled();
+        super.onStop();
+        if (OverlayService.isRunning()) {
+            WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+            if (webView != null) {
+                webView.resumeTimers();
+            }
         }
     }
 }

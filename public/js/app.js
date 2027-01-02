@@ -10,7 +10,10 @@ import {
   getNativeStatus,
   requestOverlayPermission,
   openAccessibilitySettings,
+  requestBatteryUnrestricted,
   setFloatingBubble,
+  setBubbleAlwaysOn,
+  resetBubblePosition,
   updateBubbleState,
   autoInsertSystemText,
   bindBubbleListeners,
@@ -678,24 +681,72 @@ function renderLanguagePacks() {
 // ---------- Native Android Permission Card ----------
 async function refreshNativeCard() {
   const status = await getNativeStatus();
+  const alwaysBadge = $("alwaysOnBadge");
   const overlayBadge = $("overlayPermBadge");
   const accessBadge = $("accessPermBadge");
+  const batteryBadge = $("batteryBadge");
+  const batteryBtn = $("btnBatteryKeepAlive");
+  const enableAllBtn = $("btnEnableAllApps");
+  const resetBtn = $("resetBubblePosBtn");
+
   if (!status.available) {
+    if (alwaysBadge) {
+      alwaysBadge.textContent = "Available in Android app";
+      alwaysBadge.classList.remove("ok");
+    }
     overlayBadge.textContent = "Available in Android app";
     overlayBadge.classList.remove("ok");
     accessBadge.textContent = "Clipboard ready on web";
     accessBadge.classList.add("ok");
+    if (batteryBadge) {
+      batteryBadge.textContent = "Android app feature";
+      batteryBadge.classList.remove("ok");
+    }
+    if (batteryBtn) batteryBtn.disabled = true;
+    if (enableAllBtn) enableAllBtn.textContent = "Android app feature";
+    if (resetBtn) resetBtn.disabled = true;
+    if ($("toggleBubbleAlwaysOn")) $("toggleBubbleAlwaysOn").checked = false;
     $("toggleOverlayPerm").checked = false;
     $("toggleAccessPerm").checked = state.autoCopy;
     return;
   }
-  overlayBadge.textContent = status.overlayGranted ? "Ready over other apps" : "Permission needed";
-  overlayBadge.classList.toggle("ok", status.overlayGranted);
-  $("toggleOverlayPerm").checked = Boolean(status.overlayRunning);
 
-  accessBadge.textContent = status.accessibilityEnabled ? "Auto-paste enabled" : "Enable in Accessibility";
-  accessBadge.classList.toggle("ok", status.accessibilityEnabled);
+  const allReady = Boolean(status.overlayGranted && status.alwaysOn);
+  if (alwaysBadge) {
+    if (status.alwaysOn && status.overlayGranted) {
+      alwaysBadge.textContent = "Always on · All apps & home screen";
+      alwaysBadge.classList.add("ok");
+    } else if (status.alwaysOn) {
+      alwaysBadge.textContent = "Turn on floating permission below";
+      alwaysBadge.classList.remove("ok");
+    } else {
+      alwaysBadge.textContent = "Paused when closed";
+      alwaysBadge.classList.remove("ok");
+    }
+  }
+  if ($("toggleBubbleAlwaysOn")) $("toggleBubbleAlwaysOn").checked = Boolean(status.alwaysOn);
+
+  overlayBadge.textContent = status.overlayGranted ? "Ready over all apps & home screen" : "Permission needed";
+  overlayBadge.classList.toggle("ok", Boolean(status.overlayGranted));
+  $("toggleOverlayPerm").checked = Boolean(status.overlayRunning || (status.overlayGranted && status.alwaysOn));
+
+  accessBadge.textContent = status.accessibilityEnabled ? "Auto-paste on for all apps" : "Enable once in Accessibility";
+  accessBadge.classList.toggle("ok", Boolean(status.accessibilityEnabled));
   $("toggleAccessPerm").checked = Boolean(status.accessibilityEnabled);
+
+  if (batteryBadge && batteryBtn) {
+    const ok = Boolean(status.batteryUnrestricted);
+    batteryBadge.textContent = ok ? "Protected from sleep" : "Recommended for always-on";
+    batteryBadge.classList.toggle("ok", ok);
+    batteryBtn.textContent = ok ? "Done" : "Allow";
+    batteryBtn.disabled = ok;
+  }
+
+  if (enableAllBtn) {
+    enableAllBtn.textContent =
+      allReady && status.accessibilityEnabled ? "Active on all apps ✓" : "Enable for all apps";
+  }
+  if (resetBtn) resetBtn.disabled = false;
 }
 
 // ---------- Bind Events ----------
@@ -906,6 +957,61 @@ function bindEvents() {
   $("langSearch").addEventListener("input", renderLanguagePacks);
 
   // Android Native Toggles
+  $("btnEnableAllApps")?.addEventListener("click", async () => {
+    if (!isNativeAndroid()) {
+      toast("Available inside the Swar Type Android app");
+      return;
+    }
+    const status = await getNativeStatus();
+    if (!status.overlayGranted) {
+      await setBubbleAlwaysOn(true);
+      await requestOverlayPermission();
+      toast("Allow 'Display over other apps' once for all apps & home screen");
+      return;
+    }
+    await setBubbleAlwaysOn(true);
+    await setFloatingBubble(true);
+    if (!status.accessibilityEnabled) {
+      await openAccessibilitySettings();
+      toast("Turn on Swar Type Auto-Type once for all apps");
+      return;
+    }
+    if (!status.batteryUnrestricted) {
+      await requestBatteryUnrestricted();
+      toast("Allow background running so the bubble stays visible");
+      return;
+    }
+    toast("Bubble is active on all apps & home screen");
+    refreshNativeCard();
+  });
+
+  $("resetBubblePosBtn")?.addEventListener("click", async () => {
+    if (!isNativeAndroid()) {
+      toast("Available inside the Swar Type Android app");
+      return;
+    }
+    await resetBubblePosition();
+    toast("Bubble moved to bottom-right corner");
+  });
+
+  $("toggleBubbleAlwaysOn")?.addEventListener("change", async (e) => {
+    if (!isNativeAndroid()) {
+      e.target.checked = false;
+      toast("Available inside the Swar Type Android app");
+      return;
+    }
+    const enabled = e.target.checked;
+    const status = await getNativeStatus();
+    await setBubbleAlwaysOn(enabled);
+    if (enabled && !status.overlayGranted) {
+      await requestOverlayPermission();
+      toast("Allow 'Display over other apps' to keep bubble visible");
+    } else {
+      toast(enabled ? "Bubble stays on when minimized & on home screen" : "Always-on bubble turned off");
+    }
+    refreshNativeCard();
+  });
+
   $("toggleOverlayPerm").addEventListener("change", async (e) => {
     if (!isNativeAndroid()) {
       e.target.checked = false;
@@ -913,13 +1019,15 @@ function bindEvents() {
       return;
     }
     const status = await getNativeStatus();
-    if (!status.overlayGranted) {
+    if (e.target.checked && !status.overlayGranted) {
+      await setBubbleAlwaysOn(true);
       await requestOverlayPermission();
       toast("Allow 'Display over other apps' and come back");
       e.target.checked = false;
       return;
     }
     await setFloatingBubble(e.target.checked);
+    toast(e.target.checked ? "Floating bubble is on in the bottom corner" : "Floating bubble hidden");
     refreshNativeCard();
   });
 
@@ -931,9 +1039,24 @@ function bindEvents() {
       return;
     }
     await openAccessibilitySettings();
-    toast("Turn on Swar Type Auto-Paste in Accessibility");
+    toast("Turn on Swar Type Auto-Type once for all apps");
     refreshNativeCard();
   });
+
+  $("btnBatteryKeepAlive")?.addEventListener("click", async () => {
+    if (!isNativeAndroid()) {
+      toast("Available inside the Swar Type Android app");
+      return;
+    }
+    await requestBatteryUnrestricted();
+    toast("Set Swar Type to Unrestricted so the bubble stays ready");
+    setTimeout(refreshNativeCard, 600);
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshNativeCard();
+  });
+  window.addEventListener("focus", refreshNativeCard);
 
   if (isNativeAndroid()) {
     bindBubbleListeners({

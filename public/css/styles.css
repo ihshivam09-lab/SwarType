@@ -1288,7 +1288,7 @@ button:disabled {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: max(18px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
+  padding: max(32px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
   background: linear-gradient(180deg, #dcebff 0%, #f1f7ff 48%, #ffffff 100%);
   overflow-y: auto;
 }
@@ -1299,7 +1299,7 @@ button:disabled {
   flex-direction: column;
   align-items: center;
   margin: 0 auto;
-  padding-top: 6px;
+  padding-top: 8px;
 }
 
 .auth-brand-row {

@@ -270,36 +270,11 @@ function updateAppChromeVisibility() {
   if ($("bottomNavBar")) $("bottomNavBar").hidden = Boolean(blocking);
 }
 
-function enterOfflineAccount({ name = "", email = "" } = {}) {
-  const cleanName = (name || email.split("@")[0] || "Swar User").trim().slice(0, 120);
-  const cleanEmail = (email || "offline@swartype.app").trim().slice(0, 254);
-  state.localProfile = {
-    name: cleanName,
-    email: cleanEmail,
-    legalAccepted: true,
-    legalVersion: "2027-01-02",
-    createdAt: Date.now(),
-  };
-  saveState(state);
-  currentAuthUser = {
-    uid: "local",
-    displayName: cleanName,
-    email: cleanEmail,
-    isLocalOffline: true,
-  };
-  hideAuthGate();
-  updateAccountCard();
-  if (pendingGoSpeak) {
-    pendingGoSpeak = false;
-    switchTab("speak");
-  }
-}
-
 function showAuthGate() {
   if ($("authOverlay")) $("authOverlay").hidden = false;
   syncLegalCheckboxUi();
   if (!isCloudAvailable()) {
-    setAuthNotice("Cloud sync isn't linked yet — agree below to continue right away in private offline mode.");
+    setAuthNotice("Real Google & Email login needs Firebase to be connected first. No fake sign-in is allowed.", true);
   }
   updateAppChromeVisibility();
 }
@@ -395,13 +370,6 @@ function updateAccountCard() {
   } else {
     avatarEl.textContent = displayName.charAt(0).toUpperCase();
   }
-  if (currentAuthUser.isLocalOffline) {
-    badgeEl.textContent = "Local profile · Cloud sync pending";
-    badgeEl.classList.remove("ok");
-    if (signOutBtn) signOutBtn.textContent = "Sign out";
-    if (syncBtn) syncBtn.disabled = true;
-    return;
-  }
   badgeEl.textContent = "Synced with Cloud Firestore";
   badgeEl.classList.add("ok");
   if (signOutBtn) signOutBtn.textContent = "Sign out";
@@ -409,7 +377,7 @@ function updateAccountCard() {
 }
 
 function scheduleCloudProfileSync() {
-  if (!currentAuthUser || currentAuthUser.isLocalOffline || !isCloudAvailable()) return;
+  if (!currentAuthUser || !isCloudAvailable()) return;
   clearTimeout(cloudSyncTimer);
   cloudSyncTimer = setTimeout(() => {
     syncProfileToCloud(currentAuthUser, state).catch(() => {});
@@ -698,7 +666,7 @@ async function commitUtterance(rawText, lang = "en", mode = state.quickMode, isS
   state.history.unshift(newNote);
   if (state.history.length > 200) state.history.length = 200;
   saveState(state);
-  if (currentAuthUser && !currentAuthUser.isLocalOffline && !isSample) {
+  if (currentAuthUser && !isSample) {
     syncNoteToCloud(currentAuthUser, newNote).catch(() => {});
     scheduleCloudProfileSync();
   }
@@ -801,7 +769,7 @@ function bindNoteCardActions(container) {
       const delId = btn.dataset.delNote;
       state.history = state.history.filter((h) => h.id !== delId);
       saveState(state);
-      if (currentAuthUser && !currentAuthUser.isLocalOffline) {
+      if (currentAuthUser) {
         deleteNoteFromCloud(currentAuthUser, delId).catch(() => {});
         scheduleCloudProfileSync();
       }
@@ -1504,8 +1472,7 @@ function bindEvents() {
       return;
     }
     if (!isCloudAvailable()) {
-      enterOfflineAccount({ name, email });
-      toast("Welcome to Swar Type! (Offline mode)");
+      setAuthNotice("Real Email login requires connecting Firebase first. No auto-login is performed.", true);
       return;
     }
     const btn = $("authSubmitBtn");
@@ -1534,11 +1501,7 @@ function bindEvents() {
   $("googleSignInBtn")?.addEventListener("click", async () => {
     if (!ensureLegalAccepted()) return;
     if (!isCloudAvailable()) {
-      enterOfflineAccount({
-        name: $("authNameInput")?.value.trim() || "Swar User",
-        email: $("authEmailInput")?.value.trim() || "offline@swartype.app",
-      });
-      toast("Continuing in offline mode");
+      setAuthNotice("Real Google Sign-In requires connecting Firebase first. No auto-login is performed.", true);
       return;
     }
     const btn = $("googleSignInBtn");
@@ -1559,8 +1522,8 @@ function bindEvents() {
 
   // Settings Account actions
   $("syncNowBtn")?.addEventListener("click", async () => {
-    if (!currentAuthUser || currentAuthUser.isLocalOffline || !isCloudAvailable()) {
-      toast("Cloud sync will activate once Firebase is linked");
+    if (!currentAuthUser || !isCloudAvailable()) {
+      toast("Sign in to sync your notes");
       return;
     }
     try {
@@ -1581,12 +1544,7 @@ function bindEvents() {
       return;
     }
     try {
-      if (currentAuthUser.isLocalOffline) {
-        state.localProfile = null;
-        saveState(state);
-      } else {
-        await signOutUser();
-      }
+      await signOutUser();
       currentAuthUser = null;
       updateAccountCard();
       showAuthGate();
@@ -1599,6 +1557,12 @@ function bindEvents() {
 
 // ---------- Boot ----------
 async function init() {
+  // Remove any legacy local-only profile so real Firebase auth is always enforced
+  if (state.localProfile) {
+    delete state.localProfile;
+    saveState(state);
+  }
+
   buildWaveBars();
   updateGreeting();
   $("settingsAutoCopy").checked = state.autoCopy;
@@ -1641,14 +1605,6 @@ async function init() {
     } catch (err) {
       void err;
     }
-  } else if (state.localProfile?.legalAccepted) {
-    currentAuthUser = {
-      uid: "local",
-      displayName: state.localProfile.name || "Swar User",
-      email: state.localProfile.email || "offline@swartype.app",
-      isLocalOffline: true,
-    };
-    updateAccountCard();
   }
 
   // Exact flow: 3 Intro Pages -> Sign In / Sign Up -> Home

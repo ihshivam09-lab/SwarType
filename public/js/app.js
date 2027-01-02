@@ -577,19 +577,10 @@ const engine = new VoiceEngine({
     $("settingsStatusFooter").textContent = "Offline voice is ready. Your audio stays private on your device.";
   },
   onDownload: (dl) => {
-    const card = $("downloadCard");
-    const textEl = $("downloadText");
-    const pctEl = $("downloadPct");
-    const barEl = $("downloadBar");
-    const fillEl = $("downloadBarFill");
-    const subEl = $("downloadSub");
     if (!dl) {
       clearTimeout(hideDownloadTimer);
       activeDownloads.clear();
-      if (card) {
-        card.hidden = true;
-        card.classList.remove("is-done");
-      }
+      updateCtaDownloadState(null);
       renderLanguagePacks();
       return;
     }
@@ -606,41 +597,20 @@ const engine = new VoiceEngine({
     const isInit = dl.stage === "initializing";
     activeDownloads.set(dl.file, { ...dl, pct, mbDone, mbTotal, isInit });
 
-    if (card) {
-      card.hidden = false;
-      card.classList.remove("is-done");
-    }
-    if (textEl) textEl.textContent = isInit ? `Finishing ${shortName}…` : `Downloading ${shortName}`;
-    if (pctEl) pctEl.textContent = `${pct}%`;
-    if (barEl) barEl.setAttribute("aria-valuenow", String(pct));
-    if (fillEl) fillEl.style.width = `${Math.max(4, pct)}%`;
-    if (subEl) {
-      subEl.textContent = isInit
-        ? "Preparing for offline voice…"
-        : `${mbDone} / ${mbTotal} MB`;
-    }
+    updateCtaDownloadState({ shortName, pct, mbDone, mbTotal, isInit, isDone: false });
     updateInlinePackProgress(dl.file, { pct, mbDone, mbTotal, isInit, isDone: false });
   },
   onModelLoaded: (file) => {
     const prev = activeDownloads.get(file);
     const shortName = prev?.name ? String(prev.name).split(",")[0] : "Language";
-    const card = $("downloadCard");
-    if (card && !card.hidden) {
-      card.classList.add("is-done");
-      if ($("downloadText")) $("downloadText").textContent = `${shortName} ready offline`;
-      if ($("downloadPct")) $("downloadPct").textContent = "100%";
-      if ($("downloadBar")) $("downloadBar").setAttribute("aria-valuenow", "100");
-      if ($("downloadBarFill")) $("downloadBarFill").style.width = "100%";
-      if ($("downloadSub")) $("downloadSub").textContent = "Saved on your device";
-    }
+    updateCtaDownloadState({ shortName, pct: 100, mbDone: prev?.mbTotal || "", mbTotal: prev?.mbTotal || "", isInit: false, isDone: true });
     updateInlinePackProgress(file, { pct: 100, mbDone: prev?.mbTotal || "", mbTotal: prev?.mbTotal || "", isInit: false, isDone: true });
     toast(`${shortName} ready for offline use`);
     clearTimeout(hideDownloadTimer);
     hideDownloadTimer = setTimeout(() => {
       activeDownloads.delete(file);
-      if (card && activeDownloads.size === 0) {
-        card.hidden = true;
-        card.classList.remove("is-done");
+      if (activeDownloads.size === 0) {
+        updateCtaDownloadState(null);
       }
       renderLanguagePacks();
     }, 900);
@@ -1038,6 +1008,54 @@ function renderWordsAndShortcuts() {
 // ---------- Languages ----------
 const activeDownloads = new Map();
 let hideDownloadTimer = null;
+
+function updateCtaDownloadState(info) {
+  const buttons = [
+    { btn: $("homeStartBtn"), label: $("homeStartLabel") },
+    { btn: $("speakActionBtn"), label: $("speakActionLabel") },
+  ];
+  const helper = $("homeStatusLine");
+
+  if (!info) {
+    for (const { btn, label } of buttons) {
+      if (!btn) continue;
+      btn.classList.remove("is-downloading", "is-download-done");
+      btn.style.removeProperty("--dl-pct");
+      btn.disabled = false;
+      if (label) {
+        label.textContent = engine.recording ? "Stop & Copy" : "Start speaking";
+      }
+    }
+    if (helper && !engine.recording) {
+      helper.textContent = "Offline voice • Ready";
+    }
+    return;
+  }
+
+  const { shortName, pct, mbDone, mbTotal, isInit, isDone } = info;
+  const clamped = isDone ? 100 : Math.max(4, Math.min(99, pct || 0));
+  const text = isDone
+    ? `${shortName} ready ✓`
+    : isInit
+      ? `Finishing ${shortName}… ${clamped}%`
+      : `Downloading ${shortName} · ${clamped}%`;
+
+  for (const { btn, label } of buttons) {
+    if (!btn) continue;
+    btn.classList.toggle("is-downloading", !isDone);
+    btn.classList.toggle("is-download-done", Boolean(isDone));
+    btn.style.setProperty("--dl-pct", `${clamped}%`);
+    btn.disabled = !isDone;
+    if (label) label.textContent = text;
+  }
+  if (helper) {
+    helper.textContent = isDone
+      ? "Saved offline • Tap to speak"
+      : isInit
+        ? "Preparing for offline voice…"
+        : `${mbDone} / ${mbTotal} MB · Saving for offline use`;
+  }
+}
 
 function updateInlinePackProgress(file, { pct, mbDone, mbTotal, isInit, isDone }) {
   const card = document.querySelector(`.pack-card[data-pack-file="${CSS.escape(file)}"]`);

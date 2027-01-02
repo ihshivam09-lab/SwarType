@@ -1691,141 +1691,57 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
-/* ---------- Animated Language Download Progress ---------- */
+/* ---------- Animated Download Progress inside Start Speaking Buttons ---------- */
 @keyframes dl-shimmer {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(220%); }
 }
 
-@keyframes dl-pulse {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.25); opacity: 0.7; }
-}
-
-@keyframes dl-slide-in {
-  from { opacity: 0; transform: translate(-50%, -14px) scale(0.97); }
-  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
-}
-
-.download-card {
-  position: fixed;
-  top: max(12px, env(safe-area-inset-top));
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(calc(100% - 24px), 420px);
-  z-index: 45;
-  padding: 13px 15px;
-  border-radius: 18px;
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(37, 99, 235, 0.16);
-  box-shadow: 0 12px 32px rgba(6, 13, 33, 0.14);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  animation: dl-slide-in 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.download-card[hidden] {
-  display: none !important;
-}
-
-.dl-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.dl-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--navy);
-}
-
-.dl-title-wrap span:last-child {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.dl-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  background: #2563EB;
-  flex-shrink: 0;
-  animation: dl-pulse 1.1s ease-in-out infinite;
-}
-
-.download-card.is-done .dl-dot {
-  background: #10B981;
-  animation: none;
-}
-
-.dl-pct {
-  font-size: 12px;
-  font-weight: 800;
-  color: #1D4ED8;
-  background: #EFF6FF;
-  border: 1px solid rgba(37, 99, 235, 0.16);
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
-.download-card.is-done .dl-pct {
-  color: #047857;
-  background: #ECFDF5;
-  border-color: rgba(16, 185, 129, 0.24);
-}
-
-.dl-track {
+.cta-btn.is-downloading,
+.cta-btn.is-download-done {
   position: relative;
-  height: 8px;
-  border-radius: 999px;
-  background: #E6F0FF;
   overflow: hidden;
+  isolation: isolate;
+  background: #0b1636;
+  cursor: wait;
 }
 
-.dl-fill {
-  position: relative;
-  height: 100%;
-  width: 0%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #3B82F6 0%, #2563EB 60%, #1D4ED8 100%);
-  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), background 0.25s ease;
-  overflow: hidden;
-}
-
-.dl-fill::after {
+.cta-btn.is-downloading::before,
+.cta-btn.is-download-done::before {
   content: "";
   position: absolute;
   inset: 0;
-  width: 45%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.52), transparent);
+  width: var(--dl-pct, 0%);
+  background: linear-gradient(90deg, #2563EB 0%, #3B82F6 65%, #1D4ED8 100%);
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), background 0.25s ease;
+  z-index: 0;
+}
+
+.cta-btn.is-downloading::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.32), transparent);
   animation: dl-shimmer 1.15s ease-in-out infinite;
+  z-index: 1;
+  pointer-events: none;
 }
 
-.download-card.is-done .dl-fill {
-  background: linear-gradient(90deg, #34D399 0%, #10B981 100%);
+.cta-btn.is-download-done::before {
+  width: 100%;
+  background: linear-gradient(90deg, #059669 0%, #10B981 100%);
 }
 
-.download-card.is-done .dl-fill::after {
-  animation: none;
-  opacity: 0;
+.cta-btn.is-downloading > span,
+.cta-btn.is-download-done > span {
+  position: relative;
+  z-index: 2;
 }
 
-.dl-sub {
-  font-size: 11.5px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+.cta-btn.is-downloading .chev,
+.cta-btn.is-download-done .chev {
+  display: none;
 }
 
 .pack-card {

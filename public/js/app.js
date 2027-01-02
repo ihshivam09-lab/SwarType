@@ -267,10 +267,15 @@ function ensureLegalAccepted() {
   return false;
 }
 
+function hasPersistedAuth() {
+  return Boolean(state.hasSignedIn && state.authSession?.uid);
+}
+
 function updateAppChromeVisibility() {
   const onboardingOpen = Boolean($("onboardingOverlay") && !$("onboardingOverlay").hidden);
   const authOpen = Boolean($("authOverlay") && !$("authOverlay").hidden);
-  const blocking = onboardingOpen || authOpen || !currentAuthUser;
+  const hasSession = Boolean(currentAuthUser || hasPersistedAuth());
+  const blocking = onboardingOpen || authOpen || !hasSession;
   if ($("mainAppShell")) $("mainAppShell").hidden = Boolean(blocking);
   if ($("bottomNavBar")) $("bottomNavBar").hidden = Boolean(blocking);
 }
@@ -350,7 +355,8 @@ function updateAccountCard() {
   const syncBtn = $("syncNowBtn");
   if (!nameEl || !emailEl || !avatarEl || !badgeEl) return;
 
-  if (!currentAuthUser) {
+  const activeUser = currentAuthUser || (hasPersistedAuth() ? state.authSession : null);
+  if (!activeUser) {
     nameEl.textContent = "Not signed in";
     emailEl.textContent = isCloudAvailable()
       ? "Sign in to sync your notes across devices"
@@ -365,16 +371,16 @@ function updateAccountCard() {
 
   const merged = currentUserProfile || {};
   const displayName =
-    currentAuthUser.displayName ||
+    activeUser.displayName ||
     merged.displayName ||
-    currentAuthUser.email?.split("@")[0] ||
+    activeUser.email?.split("@")[0] ||
     "Swar User";
-  const email = currentAuthUser.email || merged.email || "";
-  const photoURL = currentAuthUser.photoURL || merged.photoURL || "";
-  const shortUid = currentAuthUser.uid ? `${String(currentAuthUser.uid).slice(0, 8)}…` : "";
+  const email = activeUser.email || merged.email || "";
+  const photoURL = activeUser.photoURL || merged.photoURL || "";
+  const shortUid = activeUser.uid ? `${String(activeUser.uid).slice(0, 8)}…` : "";
   nameEl.textContent = displayName;
   emailEl.textContent = email;
-  emailEl.title = currentAuthUser.uid ? `User ID: ${currentAuthUser.uid}` : "";
+  emailEl.title = activeUser.uid ? `User ID: ${activeUser.uid}` : "";
   if (photoURL && /^https:\/\//i.test(photoURL)) {
     const img = document.createElement("img");
     img.src = photoURL;
@@ -388,10 +394,12 @@ function updateAccountCard() {
   } else {
     avatarEl.textContent = displayName.charAt(0).toUpperCase();
   }
-  badgeEl.textContent = shortUid ? `Synced · ID ${shortUid}` : "Synced with Cloud Firestore";
+  badgeEl.textContent = currentAuthUser
+    ? (shortUid ? `Synced · ID ${shortUid}` : "Synced with Cloud Firestore")
+    : (shortUid ? `Signed in · ID ${shortUid}` : "Signed in");
   badgeEl.classList.add("ok");
   if (signOutBtn) signOutBtn.textContent = "Sign out";
-  if (syncBtn) syncBtn.disabled = false;
+  if (syncBtn) syncBtn.disabled = !currentAuthUser;
 }
 
 function scheduleCloudProfileSync() {
@@ -402,11 +410,27 @@ function scheduleCloudProfileSync() {
   }, 1200);
 }
 
+function saveAuthSessionSnapshot(user, profile = null) {
+  if (!user?.uid) return;
+  const merged = profile || {};
+  state.onboardingSeen = true;
+  state.hasSignedIn = true;
+  state.authSession = {
+    uid: String(user.uid),
+    email: String(user.email || merged.email || "").slice(0, 254),
+    displayName: String(user.displayName || merged.displayName || "").slice(0, 120),
+    photoURL: String(user.photoURL || merged.photoURL || "").slice(0, 1024),
+    signedInAt: state.authSession?.uid === user.uid ? (state.authSession.signedInAt || Date.now()) : Date.now(),
+  };
+  saveState(state);
+}
+
 async function handleSignedIn(user) {
   if (!user) return;
   if (activeSignInUid === user.uid) return;
   activeSignInUid = user.uid;
   currentAuthUser = user;
+  saveAuthSessionSnapshot(user, currentUserProfile);
   hideAuthGate();
   updateAccountCard();
   if (pendingGoSpeak) {
@@ -417,6 +441,7 @@ async function handleSignedIn(user) {
     const profile = await ensureUserProfile(user, state);
     if (profile) {
       currentUserProfile = profile;
+      saveAuthSessionSnapshot(user, profile);
       updateAccountCard();
     }
     if (profile?.dictionary?.length && !state.dictionary?.length) {
@@ -1593,21 +1618,24 @@ function bindEvents() {
   });
 
   $("signOutBtn")?.addEventListener("click", async () => {
-    if (!currentAuthUser) {
+    if (!currentAuthUser && !hasPersistedAuth()) {
       showAuthGate();
       return;
     }
     try {
       await signOutUser();
-      currentAuthUser = null;
-      currentUserProfile = null;
-      activeSignInUid = null;
-      updateAccountCard();
-      showAuthGate();
-      toast("Signed out");
     } catch {
-      toast("Could not sign out");
+      // Clear local session even if offline during sign-out
     }
+    currentAuthUser = null;
+    currentUserProfile = null;
+    activeSignInUid = null;
+    state.hasSignedIn = false;
+    state.authSession = null;
+    saveState(state);
+    updateAccountCard();
+    showAuthGate();
+    toast("Signed out");
   });
 }
 
@@ -1634,10 +1662,13 @@ async function init() {
   setAuthMode("signin");
   syncLegalCheckboxUi();
 
-  // IMMEDIATELY enforce exact flow before any network call:
-  // 3 Intro Pages -> Sign In / Sign Up -> Home (Home NEVER flashes before login)
+  // Exact flow:
+  // 1) New users: 3 Intro Pages -> Sign In / Sign Up -> Home (Home NEVER flashes before login)
+  // 2) Users who already signed in once: go straight to Home (auth page NEVER re-opens unless they tap Sign out)
   if (!state.onboardingSeen) {
     openOnboarding();
+  } else if (hasPersistedAuth()) {
+    hideAuthGate();
   } else {
     showAuthGate();
   }
@@ -1658,7 +1689,7 @@ async function init() {
       onAuthChange((user) => {
         if (user) {
           handleSignedIn(user);
-        } else {
+        } else if (!hasPersistedAuth()) {
           currentAuthUser = null;
           currentUserProfile = null;
           activeSignInUid = null;
@@ -1668,6 +1699,11 @@ async function init() {
           } else {
             showAuthGate();
           }
+        } else {
+          // Keep the signed-in user on Home (never re-open the login screen after first sign-in)
+          currentAuthUser = null;
+          updateAccountCard();
+          hideAuthGate();
         }
       });
     } catch (err) {

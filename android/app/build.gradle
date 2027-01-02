@@ -10,7 +10,7 @@ android {
         applicationId "com.swartype.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 16
+        versionCode 17
         versionName "Swar Type"
         def expectedCert = (System.getenv("EXPECTED_CERT_SHA256") ?: "").replaceAll(/[^0-9a-fA-F]/, "")
         buildConfigField "String", "EXPECTED_CERT_SHA256", "\"${expectedCert}\""
@@ -64,10 +64,6 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
-
-    // Firebase BoM & Analytics (aligned with swar-type Firebase Console setup)
-    implementation platform('com.google.firebase:firebase-bom:35.3.0')
-    implementation 'com.google.firebase:firebase-analytics'
 }
 
 apply from: 'capacitor.build.gradle'

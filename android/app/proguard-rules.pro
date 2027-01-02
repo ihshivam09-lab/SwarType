@@ -1,6 +1,6 @@
 # Swar Type Release R8 / ProGuard Hardening Rules
 # Obfuscates & shrinks Android Java/Kotlin bytecode while preserving Capacitor, WebView,
-# Firebase, App Check, and Play Integrity reflection hooks.
+# Play Integrity reflection hooks.
 
 -renamesourcefileattribute SourceFile
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
@@ -28,8 +28,7 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
-# Keep Firebase, App Check, and Play Integrity classes if bundled
--keep class com.google.firebase.** { *; }
+# Keep optional Play Integrity / GMS classes if bundled
 -keep class com.google.android.gms.** { *; }
 -keep class com.google.android.play.core.integrity.** { *; }
 
@@ -42,6 +41,5 @@
 # Suppress harmless warnings from optional dependencies
 -dontwarn com.getcapacitor.**
 -dontwarn org.apache.cordova.**
--dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
 -dontwarn com.google.android.play.core.integrity.**

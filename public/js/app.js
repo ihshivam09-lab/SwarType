@@ -1723,7 +1723,7 @@ async function init() {
             } catch {}
             showAuthGate();
             setAuthNotice(
-              "Google redirect was blocked by browser storage privacy on this domain. Please use Email Sign In / Sign Up, or finish enabling swartype.vercel.app as an Authorized domain.",
+              "Google sign-in didn't finish. Add https://swartype.vercel.app/__/auth/handler in Google Cloud Console (Authorized redirect URIs) and try again.",
               true
             );
           }

@@ -19,6 +19,13 @@
       ]
     },
     {
+      "source": "/__/auth/(.*)",
+      "headers": [
+        { "key": "X-Frame-Options", "value": "SAMEORIGIN" },
+        { "key": "Content-Security-Policy", "value": "frame-ancestors 'self'" }
+      ]
+    },
+    {
       "source": "/tinyasr/web/(.*)\\.wasm",
       "headers": [
         { "key": "Content-Type", "value": "application/wasm" },

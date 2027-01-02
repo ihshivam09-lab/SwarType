@@ -1,0 +1,78 @@
+name: Build Windows EXE (Swar Type)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "public/**"
+      - "electron/**"
+      - "scripts/**"
+      - "package.json"
+      - ".github/workflows/build-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Compile Swar-Type.exe & Installer
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Build Swar Type web bundle
+        run: npm run build
+
+      - name: Install Electron desktop dependencies
+        working-directory: electron
+        run: npm install --no-audit --no-fund
+
+      - name: Build Windows portable EXE & installer
+        working-directory: electron
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --win --x64 --publish never
+
+      - name: Verify generated EXE files
+        shell: bash
+        run: |
+          ls -lh electron/out/*.exe
+          sha256sum electron/out/Swar-Type.exe electron/out/Swar-Type-Setup.exe
+
+      - name: Upload Windows EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Swar-Type-Windows-EXE
+          path: |
+            electron/out/Swar-Type.exe
+            electron/out/Swar-Type-Setup.exe
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Attach Windows EXEs to swar-type GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view swar-type >/dev/null 2>&1; then
+            gh release upload swar-type \
+              electron/out/Swar-Type.exe \
+              electron/out/Swar-Type-Setup.exe \
+              --clobber
+          else
+            echo "Release tag 'swar-type' not found yet; EXEs are available as workflow artifacts."
+          fi

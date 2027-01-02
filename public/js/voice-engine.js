@@ -592,26 +592,41 @@ export class VoiceEngine {
 
     (async () => {
       try {
-        this.cb.onDownload?.({ file: M.file, name: M.name, loaded: 0, total: M.mb * 1e6, stage: "downloading" });
+        const estimatedTotal = M.mb * 1e6;
+        this.cb.onDownload?.({ file: M.file, name: M.name, loaded: 0, total: estimatedTotal, pct: 0, stage: "downloading" });
         const r = await fetchModelFile(MODEL_BASE + M.file);
-        const total = +r.headers.get("content-length") || M.mb * 1e6;
+        const rawHeaderLen = Number(r.headers.get("content-length")) || 0;
+        let total = rawHeaderLen > 0 ? rawHeaderLen : estimatedTotal;
         const rd = r.body?.getReader?.();
         let rawBuf;
         if (rd) {
           const parts = [];
           let got = 0;
+          let lastEmitTs = 0;
+          let lastPct = -1;
           for (;;) {
             const { done: d, value } = await rd.read();
             if (d) break;
             parts.push(value);
             got += value.length;
-            this.cb.onDownload?.({ file: M.file, name: M.name, loaded: got, total, stage: "downloading" });
+            if (got > total) total = got;
+            const now = performance.now();
+            const pct = Math.min(98, total > 0 ? Math.round((got / total) * 100) : 0);
+            if (pct !== lastPct || now - lastEmitTs >= 65) {
+              lastPct = pct;
+              lastEmitTs = now;
+              this.cb.onDownload?.({ file: M.file, name: M.name, loaded: got, total, pct, stage: "downloading" });
+            }
           }
+          total = Math.max(total, got);
+          this.cb.onDownload?.({ file: M.file, name: M.name, loaded: got, total, pct: 99, stage: "initializing" });
           rawBuf = await new Blob(parts).arrayBuffer();
         } else {
+          this.cb.onDownload?.({ file: M.file, name: M.name, loaded: 0, total, pct: 45, stage: "downloading" });
           rawBuf = await r.arrayBuffer();
+          total = Math.max(total, rawBuf.byteLength);
         }
-        this.cb.onDownload?.({ file: M.file, name: M.name, loaded: total, total, stage: "initializing" });
+        this.cb.onDownload?.({ file: M.file, name: M.name, loaded: total, total, pct: 99, stage: "initializing" });
         const buf = await gunzip(rawBuf);
         this.worker.postMessage({ type: "model", file: M.file, buf }, [buf]);
       } catch (err) {

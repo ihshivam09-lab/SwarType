@@ -578,22 +578,72 @@ const engine = new VoiceEngine({
   },
   onDownload: (dl) => {
     const card = $("downloadCard");
+    const textEl = $("downloadText");
+    const pctEl = $("downloadPct");
+    const barEl = $("downloadBar");
+    const fillEl = $("downloadBarFill");
+    const subEl = $("downloadSub");
     if (!dl) {
-      card.hidden = true;
+      clearTimeout(hideDownloadTimer);
+      activeDownloads.clear();
+      if (card) {
+        card.hidden = true;
+        card.classList.remove("is-done");
+      }
+      renderLanguagePacks();
       return;
     }
-    card.hidden = false;
-    const pct = dl.total ? Math.round((dl.loaded / dl.total) * 100) : 0;
-    $("downloadText").textContent =
-      dl.stage === "initializing"
-        ? `Finishing ${dl.name} setup…`
-        : `Downloading ${dl.name} (${(dl.loaded / 1e6).toFixed(1)} / ${(dl.total / 1e6).toFixed(1)} MB)`;
-    $("downloadBar").value = pct;
+    clearTimeout(hideDownloadTimer);
+    const pct =
+      typeof dl.pct === "number"
+        ? Math.max(0, Math.min(100, Math.round(dl.pct)))
+        : dl.total
+          ? Math.max(0, Math.min(100, Math.round((dl.loaded / dl.total) * 100)))
+          : 0;
+    const shortName = String(dl.name || "Language").split(",")[0];
+    const mbDone = (Math.max(0, dl.loaded || 0) / 1e6).toFixed(1);
+    const mbTotal = (Math.max(dl.total || 0, dl.loaded || 0) / 1e6).toFixed(1);
+    const isInit = dl.stage === "initializing";
+    activeDownloads.set(dl.file, { ...dl, pct, mbDone, mbTotal, isInit });
+
+    if (card) {
+      card.hidden = false;
+      card.classList.remove("is-done");
+    }
+    if (textEl) textEl.textContent = isInit ? `Finishing ${shortName}…` : `Downloading ${shortName}`;
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (barEl) barEl.setAttribute("aria-valuenow", String(pct));
+    if (fillEl) fillEl.style.width = `${Math.max(4, pct)}%`;
+    if (subEl) {
+      subEl.textContent = isInit
+        ? "Preparing for offline voice…"
+        : `${mbDone} / ${mbTotal} MB`;
+    }
+    updateInlinePackProgress(dl.file, { pct, mbDone, mbTotal, isInit, isDone: false });
   },
   onModelLoaded: (file) => {
-    renderLanguagePacks();
-    toast("Language ready for offline use");
-    void file;
+    const prev = activeDownloads.get(file);
+    const shortName = prev?.name ? String(prev.name).split(",")[0] : "Language";
+    const card = $("downloadCard");
+    if (card && !card.hidden) {
+      card.classList.add("is-done");
+      if ($("downloadText")) $("downloadText").textContent = `${shortName} ready offline`;
+      if ($("downloadPct")) $("downloadPct").textContent = "100%";
+      if ($("downloadBar")) $("downloadBar").setAttribute("aria-valuenow", "100");
+      if ($("downloadBarFill")) $("downloadBarFill").style.width = "100%";
+      if ($("downloadSub")) $("downloadSub").textContent = "Saved on your device";
+    }
+    updateInlinePackProgress(file, { pct: 100, mbDone: prev?.mbTotal || "", mbTotal: prev?.mbTotal || "", isInit: false, isDone: true });
+    toast(`${shortName} ready for offline use`);
+    clearTimeout(hideDownloadTimer);
+    hideDownloadTimer = setTimeout(() => {
+      activeDownloads.delete(file);
+      if (card && activeDownloads.size === 0) {
+        card.hidden = true;
+        card.classList.remove("is-done");
+      }
+      renderLanguagePacks();
+    }, 900);
   },
   onAudioLevel: (lvl) => setVoiceLevel(lvl),
   onRecordingState: (isRec) => {
@@ -986,6 +1036,42 @@ function renderWordsAndShortcuts() {
 }
 
 // ---------- Languages ----------
+const activeDownloads = new Map();
+let hideDownloadTimer = null;
+
+function updateInlinePackProgress(file, { pct, mbDone, mbTotal, isInit, isDone }) {
+  const card = document.querySelector(`.pack-card[data-pack-file="${CSS.escape(file)}"]`);
+  if (!card) return;
+  card.classList.toggle("is-downloading", !isDone);
+  card.classList.toggle("is-done", Boolean(isDone));
+
+  let wrap = card.querySelector(".pack-progress-wrap");
+  if (!wrap) {
+    wrap = document.createElement("div");
+    wrap.className = "pack-progress-wrap";
+    wrap.innerHTML = `<div class="pack-progress-meta"><span class="pp-label"></span><span class="pp-pct"></span></div><div class="pack-progress-track"><div class="pack-progress-fill"></div></div>`;
+    card.appendChild(wrap);
+  }
+  const labelEl = wrap.querySelector(".pp-label");
+  const pctEl = wrap.querySelector(".pp-pct");
+  const fillEl = wrap.querySelector(".pack-progress-fill");
+  if (labelEl) {
+    labelEl.textContent = isDone
+      ? "Ready offline"
+      : isInit
+        ? "Finishing setup…"
+        : `${mbDone} / ${mbTotal} MB`;
+  }
+  if (pctEl) pctEl.textContent = isDone ? "100% ✓" : `${pct}%`;
+  if (fillEl) fillEl.style.width = `${isDone ? 100 : Math.max(4, pct)}%`;
+
+  const saveBtn = card.querySelector("[data-save-pack]");
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = isDone ? "Saved" : isInit ? "Finishing…" : `${pct}%`;
+  }
+}
+
 function renderLanguagePacks() {
   const el = $("langPackList");
   if (!engine.MODELS.length) {
@@ -1001,15 +1087,30 @@ function renderLanguagePacks() {
     ? items
         .map(({ m, idx }) => {
           const loaded = Boolean(engine.loaded[m.file]);
-          return `<div class="pack-card">
+          const dl = activeDownloads.get(m.file);
+          const cls = dl ? "pack-card is-downloading" : "pack-card";
+          const btnLabel = dl ? (dl.isInit ? "Finishing…" : `${dl.pct}%`) : "Save";
+          const progressHTML = dl
+            ? `<div class="pack-progress-wrap">
+                <div class="pack-progress-meta">
+                  <span class="pp-label">${dl.isInit ? "Finishing setup…" : `${dl.mbDone} / ${dl.mbTotal} MB`}</span>
+                  <span class="pp-pct">${dl.pct}%</span>
+                </div>
+                <div class="pack-progress-track">
+                  <div class="pack-progress-fill" style="width:${Math.max(4, dl.pct)}%"></div>
+                </div>
+              </div>`
+            : "";
+          return `<div class="${cls}" data-pack-file="${esc(m.file)}">
             <strong>${esc(m.name)}</strong>
             <div class="pack-card-foot">
               <span>${loaded ? "Saved offline" : `${m.mb} MB`}</span>
               <div class="row-inline">
                 <button type="button" class="soft-btn" data-use-pack="${idx}" style="padding:6px 11px;font-size:12px">Use</button>
-                ${loaded ? "" : `<button type="button" class="white-btn" data-save-pack="${idx}" style="padding:6px 11px;font-size:12px">Save</button>`}
+                ${loaded ? "" : `<button type="button" class="white-btn" data-save-pack="${idx}" ${dl ? "disabled" : ""} style="padding:6px 11px;font-size:12px">${btnLabel}</button>`}
               </div>
             </div>
+            ${progressHTML}
           </div>`;
         })
         .join("")
@@ -1032,10 +1133,20 @@ function renderLanguagePacks() {
 
   el.querySelectorAll("[data-save-pack]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.savePack);
+      const m = engine.MODELS[idx];
       btn.disabled = true;
-      btn.textContent = "Saving…";
-      await engine.getModel(Number(btn.dataset.savePack));
-      renderLanguagePacks();
+      btn.textContent = "0%";
+      if (m) {
+        updateInlinePackProgress(m.file, {
+          pct: 0,
+          mbDone: "0.0",
+          mbTotal: String(m.mb || "0"),
+          isInit: false,
+          isDone: false,
+        });
+      }
+      await engine.getModel(idx);
     });
   });
 }

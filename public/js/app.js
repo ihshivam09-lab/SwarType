@@ -1588,14 +1588,23 @@ function bindEvents() {
     }
     const btn = $("googleSignInBtn");
     if (btn) btn.disabled = true;
-    setAuthNotice("");
+    setAuthNotice("Opening Google Sign-In…");
     try {
+      try {
+        sessionStorage.setItem("swar_oauth_pending", "1");
+      } catch {}
       const user = await signInWithGoogle();
       if (user) {
+        try {
+          sessionStorage.removeItem("swar_oauth_pending");
+        } catch {}
         await handleSignedIn(user);
         toast("Signed in with Google");
       }
     } catch (err) {
+      try {
+        sessionStorage.removeItem("swar_oauth_pending");
+      } catch {}
       setAuthNotice(friendlyAuthError(err), true);
     } finally {
       if (btn) btn.disabled = false;
@@ -1665,11 +1674,23 @@ async function init() {
   setAuthMode("signin");
   syncLegalCheckboxUi();
 
+  let oauthPending = false;
+  try {
+    oauthPending = sessionStorage.getItem("swar_oauth_pending") === "1";
+  } catch {}
+
   // Exact flow:
-  // 1) Users NOT signed in yet: ALWAYS show the 3 how-to-use intro pages -> Sign In / Sign Up -> Home
-  // 2) Users who already signed in once: go straight to Home (intro & login NEVER re-open unless they tap Sign out)
+  // 1) Users who already signed in once: go straight to Home (intro & login NEVER re-open unless they tap Sign out)
+  // 2) Users returning from Google Sign-In redirect: stay on auth screen while finishing sign-in
+  // 3) Users NOT signed in yet: ALWAYS show the 3 how-to-use intro pages -> Sign In / Sign Up -> Home
   if (hasPersistedAuth()) {
+    try {
+      sessionStorage.removeItem("swar_oauth_pending");
+    } catch {}
     hideAuthGate();
+  } else if (oauthPending) {
+    showAuthGate();
+    setAuthNotice("Finishing Google sign-in…");
   } else {
     openOnboarding();
   }
@@ -1681,14 +1702,38 @@ async function init() {
       await initFirebase();
       const { user: redirectUser, error: redirectError } = await resolveRedirectResult();
       if (redirectError) {
+        try {
+          sessionStorage.removeItem("swar_oauth_pending");
+        } catch {}
+        showAuthGate();
         setAuthNotice(friendlyAuthError(redirectError), true);
       }
       if (redirectUser) {
+        try {
+          sessionStorage.removeItem("swar_oauth_pending");
+        } catch {}
         await handleSignedIn(redirectUser);
         toast("Signed in with Google");
+      } else if (oauthPending && !redirectError && !hasPersistedAuth()) {
+        // Give onAuthStateChanged a brief moment before reporting blocked redirect storage
+        setTimeout(() => {
+          if (!currentAuthUser && !hasPersistedAuth()) {
+            try {
+              sessionStorage.removeItem("swar_oauth_pending");
+            } catch {}
+            showAuthGate();
+            setAuthNotice(
+              "Google redirect was blocked by browser storage privacy on this domain. Please use Email Sign In / Sign Up, or finish enabling swartype.vercel.app as an Authorized domain.",
+              true
+            );
+          }
+        }, 1800);
       }
       onAuthChange((user) => {
         if (user) {
+          try {
+            sessionStorage.removeItem("swar_oauth_pending");
+          } catch {}
           handleSignedIn(user);
         } else if (!hasPersistedAuth()) {
           currentAuthUser = null;

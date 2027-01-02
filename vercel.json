@@ -39,6 +39,10 @@
       "destination": "https://swar-type.firebaseapp.com/__/auth/:path*"
     },
     {
+      "source": "/__/firebase/:path*",
+      "destination": "https://swar-type.firebaseapp.com/__/firebase/:path*"
+    },
+    {
       "source": "/tinyasr/models/:file",
       "destination": "https://dkaraush.github.io/tinyasr/models/:file"
     }

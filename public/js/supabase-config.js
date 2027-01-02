@@ -3,8 +3,8 @@
 // Values are injected at build time via SUPABASE_URL and SUPABASE_ANON_KEY (Vercel env vars or scripts/inject-supabase-config.mjs).
 
 export const SUPABASE_CONFIG = globalThis.__SWAR_SUPABASE_CONFIG__ || {
-  url: "",
-  anonKey: "",
+  url: "https://hywfoppiagnttycppadw.supabase.co",
+  anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh5d2ZvcHBpYWdudHR5Y3BwYWR3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg4ODgxNTAsImV4cCI6MjExNDQ2NDE1MH0.dpoDA0vy8t17QMs86SWoXPuyJrXb7C7z6N8zgNSKpyE",
 };
 
 export const LEGAL_VERSION = "2027-01-02";

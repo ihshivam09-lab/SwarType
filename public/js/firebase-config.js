@@ -12,6 +12,8 @@ export const FIREBASE_CONFIG = globalThis.__SWAR_FIREBASE_CONFIG__ || {
   appId: "",
 };
 
+export const APP_CHECK_SITE_KEY = globalThis.__SWAR_APP_CHECK_SITE_KEY__ || "";
+
 export const LEGAL_VERSION = "2027-01-02";
 
 export function isFirebaseConfigured() {

@@ -14,6 +14,7 @@ const envConfig = {
   messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || "",
   appId: process.env.FIREBASE_APP_ID || "",
 };
+const appCheckSiteKey = process.env.FIREBASE_APP_CHECK_SITE_KEY || "";
 
 const hasAll = Boolean(envConfig.apiKey && envConfig.projectId && envConfig.appId);
 if (!hasAll) {
@@ -23,6 +24,7 @@ if (!hasAll) {
 
 const content = `// Generated at build time from environment variables.
 export const FIREBASE_CONFIG = ${JSON.stringify(envConfig, null, 2)};
+export const APP_CHECK_SITE_KEY = ${JSON.stringify(appCheckSiteKey)};
 export const LEGAL_VERSION = "2027-01-02";
 export function isFirebaseConfigured() {
   return Boolean(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.projectId && FIREBASE_CONFIG.appId);

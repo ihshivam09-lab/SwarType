@@ -27,6 +27,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VoiceOverlayPlugin.class);
         super.onCreate(savedInstanceState);
 
+        boolean debuggable = SecurityHelper.isDebuggable(this);
+        WebView.setWebContentsDebuggingEnabled(debuggable);
+
         WebView webView = getBridge() != null ? getBridge().getWebView() : null;
         if (webView != null) {
             // Enable hardware acceleration for smooth soundwave & UI animations
@@ -38,6 +41,12 @@ public class MainActivity extends BridgeActivity {
             settings.setDatabaseEnabled(true);         // Offline model persistence
             settings.setMediaPlaybackRequiresUserGesture(false);
             settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+
+            // Hardened WebView security defaults (OWASP Mobile Top 10)
+            settings.setAllowFileAccess(false);
+            settings.setAllowFileAccessFromFileURLs(false);
+            settings.setAllowUniversalAccessFromFileURLs(false);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
 
             // Smooth WebView audio-capture permission handoff when Android RECORD_AUDIO is granted
             webView.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {

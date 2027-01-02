@@ -143,3 +143,16 @@ export function bindBubbleListeners({
   if (onAutoListenStart) plugin.addListener("autoListenStart", () => onAutoListenStart());
   if (onAutoListenStop) plugin.addListener("autoListenStop", () => onAutoListenStop());
 }
+
+export async function getNativeSecurityStatus() {
+  const plugin = getPlugin();
+  if (!plugin || typeof plugin.getSecurityStatus !== "function") {
+    return { available: false, signatureVerified: false, tampered: false };
+  }
+  try {
+    const res = await plugin.getSecurityStatus();
+    return { available: true, ...res };
+  } catch {
+    return { available: false, signatureVerified: false, tampered: false };
+  }
+}

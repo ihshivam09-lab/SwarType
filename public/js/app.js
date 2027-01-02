@@ -40,7 +40,7 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) =>
-  String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const state = loadState();
 if (!state.quickMode) state.quickMode = "clean"; // clean | raw | message | list
@@ -290,7 +290,12 @@ async function openLegalPage(kind) {
   if ($("legalTitle")) $("legalTitle").textContent = isPrivacy ? "Privacy Policy" : "Terms & Conditions";
   const wrap = $("legalContentWrap");
   if (!wrap) return;
-  wrap.innerHTML = `<div class="legal-card"><p>Loading…</p></div>`;
+  const loadingCard = document.createElement("div");
+  loadingCard.className = "legal-card";
+  const loadingP = document.createElement("p");
+  loadingP.textContent = "Loading…";
+  loadingCard.appendChild(loadingP);
+  wrap.replaceChildren(loadingCard);
   if ($("legalOverlay")) $("legalOverlay").hidden = false;
   try {
     const res = await fetch(url);
@@ -298,13 +303,32 @@ async function openLegalPage(kind) {
     const doc = new DOMParser().parseFromString(html, "text/html");
     const card = doc.querySelector("article.legal-card");
     if (card) {
+      // Strip any script/event-handler attributes before adopting into the live document
+      card.querySelectorAll("script, iframe, object, embed").forEach((n) => n.remove());
+      card.querySelectorAll("*").forEach((el) => {
+        for (const attr of [...el.attributes]) {
+          if (/^on/i.test(attr.name) || (attr.name === "href" && /^javascript:/i.test(attr.value.trim()))) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      });
       card.querySelector("button.cta-btn")?.remove();
-      wrap.innerHTML = card.outerHTML;
+      wrap.replaceChildren(document.importNode(card, true));
     } else {
       window.location.href = url;
     }
   } catch {
-    wrap.innerHTML = `<div class="legal-card"><p>Could not load document. <a href="${url}" class="auth-legal-link">Open page directly</a></p></div>`;
+    const errCard = document.createElement("div");
+    errCard.className = "legal-card";
+    const p = document.createElement("p");
+    p.textContent = "Could not load document. ";
+    const a = document.createElement("a");
+    a.href = url;
+    a.className = "auth-legal-link";
+    a.textContent = "Open page directly";
+    p.appendChild(a);
+    errCard.appendChild(p);
+    wrap.replaceChildren(errCard);
   }
 }
 
@@ -337,8 +361,12 @@ function updateAccountCard() {
   const displayName = currentAuthUser.displayName || currentAuthUser.email?.split("@")[0] || "Swar User";
   nameEl.textContent = displayName;
   emailEl.textContent = currentAuthUser.email || "";
-  if (currentAuthUser.photoURL) {
-    avatarEl.innerHTML = `<img src="${esc(currentAuthUser.photoURL)}" alt="">`;
+  if (currentAuthUser.photoURL && /^https:\/\//i.test(currentAuthUser.photoURL)) {
+    const img = document.createElement("img");
+    img.src = currentAuthUser.photoURL;
+    img.alt = "";
+    img.referrerPolicy = "no-referrer";
+    avatarEl.replaceChildren(img);
   } else {
     avatarEl.textContent = displayName.charAt(0).toUpperCase();
   }
@@ -716,10 +744,10 @@ function noteCardHTML(item) {
         <p class="note-text">${esc(item.cleaned || item.raw)}</p>
       </div>
       <div class="note-card-actions">
-        <button type="button" class="icon-chip" data-copy-note="${item.id}" aria-label="Copy note">
+        <button type="button" class="icon-chip" data-copy-note="${esc(item.id)}" aria-label="Copy note">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
         </button>
-        <button type="button" class="icon-chip del" data-del-note="${item.id}" aria-label="Delete note">
+        <button type="button" class="icon-chip del" data-del-note="${esc(item.id)}" aria-label="Delete note">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
         </button>
       </div>
@@ -857,7 +885,7 @@ function renderWordsAndShortcuts() {
               <strong>${esc(d.term)}</strong>
               <small>${d.alias ? `Replaces "${esc(d.alias)}"` : "Always keep this spelling"}</small>
             </div>
-            <button type="button" class="icon-chip del" data-dict-del="${d.id}" aria-label="Remove word">✕</button>
+            <button type="button" class="icon-chip del" data-dict-del="${esc(d.id)}" aria-label="Remove word">✕</button>
           </div>`
         )
         .join("")
@@ -879,7 +907,7 @@ function renderWordsAndShortcuts() {
               <strong>"${esc(s.trigger)}"</strong>
               <small>${esc(s.expansion)}</small>
             </div>
-            <button type="button" class="icon-chip del" data-snip-del="${s.id}" aria-label="Remove shortcut">✕</button>
+            <button type="button" class="icon-chip del" data-snip-del="${esc(s.id)}" aria-label="Remove shortcut">✕</button>
           </div>`
         )
         .join("")

@@ -250,6 +250,11 @@ public class VoiceOverlayPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getSecurityStatus(PluginCall call) {
+        call.resolve(SecurityHelper.getIntegrityReport(getContext()));
+    }
+
+    @PluginMethod
     public void insertText(PluginCall call) {
         String text = call.getString("text", "");
         boolean isLive = Boolean.TRUE.equals(call.getBoolean("live", false));

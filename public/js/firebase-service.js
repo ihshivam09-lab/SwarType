@@ -1,11 +1,12 @@
 // Firebase Authentication & Cloud Firestore sync module for Swar Type.
 // Uses Firebase v11 modular ESM CDN (CORP-compatible with COEP: require-corp).
-import { FIREBASE_CONFIG, LEGAL_VERSION, isFirebaseConfigured } from "./firebase-config.js";
+import { FIREBASE_CONFIG, APP_CHECK_SITE_KEY, LEGAL_VERSION, isFirebaseConfigured } from "./firebase-config.js";
 
 const FB_VER = "11.0.2";
 const APP_CDN = `https://www.gstatic.com/firebasejs/${FB_VER}/firebase-app.js`;
 const AUTH_CDN = `https://www.gstatic.com/firebasejs/${FB_VER}/firebase-auth.js`;
 const FS_CDN = `https://www.gstatic.com/firebasejs/${FB_VER}/firebase-firestore.js`;
+const APPCHECK_CDN = `https://www.gstatic.com/firebasejs/${FB_VER}/firebase-app-check.js`;
 
 let initialized = false;
 let fbApp = null;
@@ -36,6 +37,20 @@ export async function initFirebase() {
     import(FS_CDN),
   ]);
   fbApp = initializeApp(FIREBASE_CONFIG);
+
+  // Enable Firebase App Check (reCAPTCHA Enterprise) when site key is configured
+  if (APP_CHECK_SITE_KEY) {
+    try {
+      const appCheckMod = await import(APPCHECK_CDN);
+      appCheckMod.initializeAppCheck(fbApp, {
+        provider: new appCheckMod.ReCaptchaEnterpriseProvider(APP_CHECK_SITE_KEY),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } catch {
+      // Fail gracefully if offline or App Check CDN blocked during local dev
+    }
+  }
+
   auth = authMod.getAuth(fbApp);
   db = fsMod.getFirestore(fbApp);
   sdkAuth = authMod;
@@ -214,6 +229,48 @@ export async function fetchNotesFromCloud(user) {
   const out = [];
   snap.forEach((docSnap) => out.push(docSnap.data()));
   return out;
+}
+
+export async function syncDictionaryWordToCloud(user, entry) {
+  if (!initialized || !db || !sdkFs || !user || !entry?.id || !entry?.term) return;
+  const wordId = String(entry.id).slice(0, 128);
+  const ref = sdkFs.doc(db, "users", user.uid, "dictionary", wordId);
+  const payload = {
+    id: wordId,
+    term: String(entry.term).trim().slice(0, 120),
+    alias: String(entry.alias || "").trim().slice(0, 120),
+    enabled: Boolean(entry.enabled !== false),
+    updatedAt: Date.now(),
+  };
+  await sdkFs.setDoc(ref, payload, { merge: true });
+}
+
+export async function deleteDictionaryWordFromCloud(user, wordId) {
+  if (!initialized || !db || !sdkFs || !user || !wordId) return;
+  const ref = sdkFs.doc(db, "users", user.uid, "dictionary", String(wordId).slice(0, 128));
+  await sdkFs.deleteDoc(ref);
+}
+
+/**
+ * Reads subscription status strictly from server-managed, read-only Firestore entitlements.
+ * Clients cannot write to users/{uid}/entitlements/{id} — only verified backend / Play Billing can.
+ */
+export async function getVerifiedEntitlements(user) {
+  const fallback = { isPro: false, subscriptionTier: "free", source: "default" };
+  if (!initialized || !db || !sdkFs || !user) return fallback;
+  try {
+    const ref = sdkFs.doc(db, "users", user.uid, "entitlements", "subscription");
+    const snap = await sdkFs.getDoc(ref);
+    if (!snap.exists()) return fallback;
+    const data = snap.data() || {};
+    return {
+      isPro: Boolean(data.isPro === true),
+      subscriptionTier: typeof data.subscriptionTier === "string" ? data.subscriptionTier : "free",
+      source: "server",
+    };
+  } catch {
+    return fallback;
+  }
 }
 
 export function friendlyAuthError(err) {

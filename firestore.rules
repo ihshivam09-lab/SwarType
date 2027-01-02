@@ -4,46 +4,64 @@ rules_version = '2';
 // Assumed Data Model
 // ===============================================================
 //
-// This security rules file assumes the following strictly private,
-// per-user data structures (no public read or write access):
+// This security rules file assumes strictly private, per-user data
+// structures with ZERO unauthenticated access anywhere:
 //
 // Collection: users
 // Document ID: {uid} (Firebase Auth UID, length 1..128)
 // Fields:
-//   - uid: string (required, immutable if present on resource, must equal request.auth.uid)
-//   - email: string (required, valid email format, 1..254 chars) - PII, owner-only
+//   - uid: string (required, immutable, 1..128 chars, must equal {uid} & request.auth.uid)
+//   - email: string (required, valid email format, 1..254 chars; matches auth token email claim when present) - PII, owner-only
 //   - displayName: string (required, 0..120 chars)
 //   - photoURL: string | null (optional, empty string or valid http/https URL, <= 1024 chars)
 //   - language: string (required, 1..32 chars)
 //   - quickMode: string (required, one of ['clean', 'raw', 'message', 'list'])
-//   - dictionary: list (required, <= 500 items)
+//   - dictionary: list (required, <= 500 items; per-word strict validation lives in users/{uid}/dictionary)
 //   - snippets: list (required, <= 500 items)
 //   - stats: map (required, keys only: totalWords, dailyWords, dailyDate)
-//       - totalWords: number (required, >= 0)
-//       - dailyWords: number (required, >= 0)
-//       - dailyDate: string (required, <= 32 chars)
+//       - totalWords: number (required, 0..1000000000)
+//       - dailyWords: number (required, 0..100000000)
+//       - dailyDate: string (required, 0..32 chars)
 //   - legalAccepted: bool (required, must be true)
-//   - legalAcceptedAt: timestamp | number (required, number >= 0)
+//   - legalAcceptedAt: timestamp | number (required, epoch ms 0..9999999999999)
 //   - legalVersion: string (required, 1..32 chars)
-//   - updatedAt: timestamp | number (required, number >= 0)
-//   - createdAt: timestamp | number (required, immutable if present on resource, number >= 0)
+//   - updatedAt: timestamp | number (required, epoch ms 0..9999999999999)
+//   - createdAt: timestamp | number (required, immutable, epoch ms 0..9999999999999)
+//
+// Explicitly FORBIDDEN client fields on users/{uid} (create & update):
+//   - isPro, subscriptionTier, role, isAdmin, entitlements, credits, plan
 //
 // Subcollection: users/{uid}/notes
-// Document ID: {noteId} (length 1..128)
+// Document ID: {noteId} (length 1..128 on writes)
 // Fields:
-//   - id: string (required, immutable if present on resource, 1..128 chars)
-//   - ts: timestamp | number (required, number >= 0)
+//   - id: string (required, immutable, 1..128 chars, must equal {noteId})
+//   - ts: timestamp | number (required, epoch ms 0..9999999999999)
 //   - appId: string (required, 1..40 chars)
 //   - mode: string (required, 1..40 chars)
 //   - lang: string (required, 1..32 chars)
 //   - raw: string (required, 0..50000 chars)
 //   - cleaned: string (required, 0..50000 chars)
-//   - fillersRemoved: number (optional, >= 0)
-//   - corrections: number (optional, >= 0)
-//   - dictionaryHits: number (optional, >= 0)
-//   - snippetsExpanded: list (optional, <= 100 items; strings when non-empty)
+//   - fillersRemoved: number (optional, 0..100000000)
+//   - corrections: number (optional, 0..100000000)
+//   - dictionaryHits: number (optional, 0..100000000)
+//   - snippetsExpanded: list (optional, <= 100 items; strings 0..200 chars spot-checked at first/last)
 //   - isSample: bool (optional)
-//   - updatedAt: timestamp | number (optional, number >= 0)
+//   - updatedAt: timestamp | number (optional, epoch ms 0..9999999999999)
+//
+// Subcollection: users/{uid}/dictionary
+// Document ID: {wordId} (length 1..128 on writes)
+// Fields:
+//   - id: string (required, immutable, 1..128 chars, must equal {wordId})
+//   - term: string (required, 1..120 chars)
+//   - alias: string (optional, 0..120 chars)
+//   - enabled: bool (required)
+//   - updatedAt: timestamp | number (optional, epoch ms 0..9999999999999)
+//   - createdAt: timestamp | number (optional, immutable if present on resource, epoch ms 0..9999999999999)
+//
+// Subcollection: users/{uid}/entitlements
+// Document ID: {entitlementId}
+// Access: owner-only READ; ALL client writes denied (write via verified backend / Admin SDK only).
+// Expected backend-managed fields: isPro, subscriptionTier, plan, status, expiresAt, etc.
 //
 // ===============================================================
 
@@ -64,7 +82,8 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    // Check if the document ID is a non-empty string within length bounds.
+    // Check if a document ID is a non-empty string within length bounds.
+    // Applied on writes only so collection list queries remain planner-compatible.
     function isValidDocId(docId, maxLen) {
       return docId is string && docId.size() > 0 && docId.size() <= maxLen;
     }
@@ -79,13 +98,18 @@ service cloud.firestore {
       return data.keys().hasOnly(fields);
     }
 
-    // Ensure a field is immutable on update if it already exists on resource.data.
+    // Ensure specified fields are not modified, added, or removed on update.
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Ensure an optional field cannot be modified or deleted once present on resource.data.
     function isImmutableIfPresent(field) {
       return !(field in resource.data) ||
         (field in request.resource.data && request.resource.data[field] == resource.data[field]);
     }
 
-    // Validate a string field length within [minLen, maxLen].
+    // Validate a string value length within [minLen, maxLen].
     function isValidString(value, minLen, maxLen) {
       return value is string && value.size() >= minLen && value.size() <= maxLen;
     }
@@ -98,10 +122,20 @@ service cloud.firestore {
         email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
     }
 
-    // Validate HTTP/HTTPS URL format (prevents javascript:/data: schemes).
+    // Check that email matches the Auth token email claim ONLY when present.
+    // Preserves compatibility with custom test tokens that omit an email claim.
+    function matchesAuthEmailIfPresent(email) {
+      return !('email' in request.auth.token) ||
+        request.auth.token.email == null ||
+        !(request.auth.token.email is string) ||
+        request.auth.token.email == '' ||
+        email.lower() == request.auth.token.email.lower();
+    }
+
+    // Validate HTTP/HTTPS URL format with no whitespace (blocks javascript:/data: schemes).
     function isValidUrl(url) {
       return url is string &&
-        (url.matches("^https://.*") || url.matches("^http://.*"));
+        (url.matches("^https://\\S+$") || url.matches("^http://\\S+$"));
     }
 
     // Validate optional photoURL (omitted, null, empty string, or http/https URL <= 1024 chars).
@@ -114,10 +148,21 @@ service cloud.firestore {
           isValidUrl(data.photoURL));
     }
 
-    // Validate a Firestore timestamp or non-negative numeric epoch value.
+    // Validate a Firestore timestamp or bounded non-negative numeric epoch ms value.
+    // Range comparison also rejects NaN, -Infinity, and +Infinity.
     function isTimestampOrNumber(value) {
       return value is timestamp ||
         (value is number && value >= 0 && value <= 9999999999999);
+    }
+
+    // Validate a bounded non-negative numeric counter (rejects NaN/Infinity/negative values).
+    function isBoundedNonNegativeNumber(value, maxVal) {
+      return value is number && value >= 0 && value <= maxVal;
+    }
+
+    // Validate an optional bounded non-negative numeric field.
+    function isValidOptionalBoundedNumber(data, field, maxVal) {
+      return !(field in data) || isBoundedNonNegativeNumber(data[field], maxVal);
     }
 
     // Validate a list enforces a maximum item count.
@@ -125,9 +170,27 @@ service cloud.firestore {
       return value is list && value.size() <= maxSize;
     }
 
-    // Validate an optional non-negative number.
-    function isValidOptionalNonNegativeNumber(data, field) {
-      return !(field in data) || (data[field] is number && data[field] >= 0);
+    // List of privileged/entitlement fields clients must never set or mutate.
+    function privilegedFields() {
+      return [
+        'isPro',
+        'subscriptionTier',
+        'role',
+        'isAdmin',
+        'entitlements',
+        'credits',
+        'plan'
+      ];
+    }
+
+    // Reject documents containing any privileged/entitlement field.
+    function hasNoPrivilegedFields(data) {
+      return !data.keys().hasAny(privilegedFields());
+    }
+
+    // Reject updates that touch any privileged/entitlement field.
+    function noPrivilegedFieldsChanged() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(privilegedFields());
     }
 
     // Validate the user stats map schema and bounds.
@@ -136,8 +199,8 @@ service cloud.firestore {
       return stats is map &&
         hasOnlyAllowedFields(stats, requiredStatsKeys) &&
         hasRequiredFields(stats, requiredStatsKeys) &&
-        stats.totalWords is number && stats.totalWords >= 0 &&
-        stats.dailyWords is number && stats.dailyWords >= 0 &&
+        isBoundedNonNegativeNumber(stats.totalWords, 1000000000) &&
+        isBoundedNonNegativeNumber(stats.dailyWords, 100000000) &&
         isValidString(stats.dailyDate, 0, 32);
     }
 
@@ -181,10 +244,12 @@ service cloud.firestore {
 
       return hasOnlyAllowedFields(data, allowedFields) &&
         hasRequiredFields(data, requiredFields) &&
+        hasNoPrivilegedFields(data) &&
         isValidString(data.uid, 1, 128) &&
         data.uid == uid &&
         data.uid == request.auth.uid &&
         isValidEmail(data.email) &&
+        matchesAuthEmailIfPresent(data.email) &&
         isValidString(data.displayName, 0, 120) &&
         isValidOptionalPhotoURL(data) &&
         isValidString(data.language, 1, 32) &&
@@ -199,7 +264,7 @@ service cloud.firestore {
         isTimestampOrNumber(data.createdAt);
     }
 
-    function isValidNote(data) {
+    function isValidNote(data, noteId) {
       let requiredFields = ['id', 'ts', 'appId', 'mode', 'lang', 'raw', 'cleaned'];
       let allowedFields = [
         'id',
@@ -220,21 +285,38 @@ service cloud.firestore {
       return hasOnlyAllowedFields(data, allowedFields) &&
         hasRequiredFields(data, requiredFields) &&
         isValidString(data.id, 1, 128) &&
+        data.id == noteId &&
         isTimestampOrNumber(data.ts) &&
         isValidString(data.appId, 1, 40) &&
         isValidString(data.mode, 1, 40) &&
         isValidString(data.lang, 1, 32) &&
         isValidString(data.raw, 0, 50000) &&
         isValidString(data.cleaned, 0, 50000) &&
-        isValidOptionalNonNegativeNumber(data, 'fillersRemoved') &&
-        isValidOptionalNonNegativeNumber(data, 'corrections') &&
-        isValidOptionalNonNegativeNumber(data, 'dictionaryHits') &&
+        isValidOptionalBoundedNumber(data, 'fillersRemoved', 100000000) &&
+        isValidOptionalBoundedNumber(data, 'corrections', 100000000) &&
+        isValidOptionalBoundedNumber(data, 'dictionaryHits', 100000000) &&
         (!('snippetsExpanded' in data) ||
           (isValidList(data.snippetsExpanded, 100) &&
             (data.snippetsExpanded.size() == 0 ||
-              isValidString(data.snippetsExpanded[0], 0, 200)))) &&
+              (isValidString(data.snippetsExpanded[0], 0, 200) &&
+                isValidString(data.snippetsExpanded[data.snippetsExpanded.size() - 1], 0, 200))))) &&
         (!('isSample' in data) || data.isSample is bool) &&
         (!('updatedAt' in data) || isTimestampOrNumber(data.updatedAt));
+    }
+
+    function isValidDictionaryWord(data, wordId) {
+      let requiredFields = ['id', 'term', 'enabled'];
+      let allowedFields = ['id', 'term', 'alias', 'enabled', 'updatedAt', 'createdAt'];
+
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        isValidString(data.id, 1, 128) &&
+        data.id == wordId &&
+        isValidString(data.term, 1, 120) &&
+        (!('alias' in data) || isValidString(data.alias, 0, 120)) &&
+        data.enabled is bool &&
+        (!('updatedAt' in data) || isTimestampOrNumber(data.updatedAt)) &&
+        (!('createdAt' in data) || isTimestampOrNumber(data.createdAt));
     }
 
     // ===============================================================
@@ -245,16 +327,19 @@ service cloud.firestore {
       // Strictly owner-only read; contains PII (email) and private preferences.
       allow read: if isOwner(uid);
 
-      // Owner-only create with full schema, UID binding, and legal acceptance checks.
+      // Owner-only create with strict allowlist, no privileged fields, UID binding, and legal acceptance.
       allow create: if isOwner(uid) &&
         isValidDocId(uid, 128) &&
+        hasNoPrivilegedFields(request.resource.data) &&
         isValidUser(request.resource.data, uid);
 
-      // Owner-only update with full schema validation and immutable uid/createdAt protection.
+      // Owner-only update with full schema validation, privileged-field guards, and immutable uid/createdAt.
       allow update: if isOwner(uid) &&
+        isValidDocId(uid, 128) &&
+        hasNoPrivilegedFields(request.resource.data) &&
+        noPrivilegedFieldsChanged() &&
         isValidUser(request.resource.data, uid) &&
-        isImmutableIfPresent('uid') &&
-        isImmutableIfPresent('createdAt');
+        areImmutableFieldsUnchanged(['uid', 'createdAt']);
 
       // Owner-only account document deletion.
       allow delete: if isOwner(uid);
@@ -264,27 +349,61 @@ service cloud.firestore {
       // ===============================================================
 
       match /notes/{noteId} {
-        // Strictly owner-only read (supports get and list queries under own path).
+        // Strictly owner-only read (supports get and list/orderBy/limit queries under own path).
         allow read: if isOwner(uid);
 
-        // Owner-only create with noteId length cap and strict schema validation.
+        // Owner-only create with noteId bounds, id==noteId binding, and strict schema validation.
         allow create: if isOwner(uid) &&
           isValidDocId(noteId, 128) &&
-          isValidNote(request.resource.data);
+          isValidNote(request.resource.data, noteId);
 
         // Owner-only update with full schema validation and immutable id protection.
         allow update: if isOwner(uid) &&
           isValidDocId(noteId, 128) &&
-          isValidNote(request.resource.data) &&
-          isImmutableIfPresent('id');
+          isValidNote(request.resource.data, noteId) &&
+          areImmutableFieldsUnchanged(['id']);
 
         // Owner-only note deletion.
         allow delete: if isOwner(uid);
       }
+
+      // ===============================================================
+      // Custom Dictionary Subcollection (Strictly Private / Owner-Only)
+      // ===============================================================
+
+      match /dictionary/{wordId} {
+        // Strictly owner-only read (supports get and list queries under own path).
+        allow read: if isOwner(uid);
+
+        // Owner-only create with wordId bounds, id==wordId binding, and strict schema validation.
+        allow create: if isOwner(uid) &&
+          isValidDocId(wordId, 128) &&
+          isValidDictionaryWord(request.resource.data, wordId);
+
+        // Owner-only update with full schema validation and immutable id/createdAt protection.
+        allow update: if isOwner(uid) &&
+          isValidDocId(wordId, 128) &&
+          isValidDictionaryWord(request.resource.data, wordId) &&
+          areImmutableFieldsUnchanged(['id']) &&
+          isImmutableIfPresent('createdAt');
+
+        // Owner-only dictionary entry deletion.
+        allow delete: if isOwner(uid);
+      }
+
+      // ===============================================================
+      // Verified Entitlements Subcollection (Owner Read-Only)
+      // Written exclusively by trusted backend / Play Billing Cloud Functions via Admin SDK.
+      // ===============================================================
+
+      match /entitlements/{entitlementId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
     }
 
     // ===============================================================
-    // Default Deny Rule
+    // Default Deny Rule (All Unmatched Paths)
     // ===============================================================
 
     match /{document=**} {

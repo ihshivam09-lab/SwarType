@@ -139,8 +139,7 @@ public class VoiceAccessibilityService extends AccessibilityService {
                 || lower.contains("keyboard")
                 || lower.contains("gboard")
                 || lower.contains("swiftkey")
-                || lower.contains("honeyboard")
-                || lower.contains("indic");
+                || lower.contains("honeyboard");
     }
 
     private void stopAutoListen() {
@@ -367,7 +366,7 @@ public class VoiceAccessibilityService extends AccessibilityService {
 
     private AccessibilityNodeInfo searchEditable(AccessibilityNodeInfo node) {
         if (node == null) return null;
-        if (node.isEditable() && node.isFocused() && node.isVisibleToUser()) return node;
+        if (isUsableEditable(node) && node.isFocused()) return node;
         int count = node.getChildCount();
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo found = searchEditable(node.getChild(i));
@@ -377,7 +376,32 @@ public class VoiceAccessibilityService extends AccessibilityService {
     }
 
     private boolean isUsableEditable(AccessibilityNodeInfo node) {
-        return node != null && node.isEditable() && node.isVisibleToUser();
+        if (node == null || !node.isVisibleToUser() || node.isPassword()) return false;
+        if (node.isEditable()) return true;
+
+        CharSequence clsCs = node.getClassName();
+        String cls = clsCs != null ? clsCs.toString() : "";
+        if (cls.endsWith("EditText")
+                || cls.endsWith("AutoCompleteTextView")
+                || cls.endsWith("SearchAutoComplete")) {
+            return true;
+        }
+
+        // Catch WebView / custom framework text inputs that expose inputType + ACTION_SET_TEXT
+        if (node.getInputType() != 0 && hasAction(node, AccessibilityNodeInfo.ACTION_SET_TEXT)) {
+            return true;
+        }
+        return false;
+    }
+
+    private boolean hasAction(AccessibilityNodeInfo node, int actionId) {
+        if (node == null) return false;
+        List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
+        if (actions == null) return false;
+        for (AccessibilityNodeInfo.AccessibilityAction action : actions) {
+            if (action.getId() == actionId) return true;
+        }
+        return false;
     }
 
     public static void copySilent(Context context, String text) {

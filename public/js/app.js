@@ -489,19 +489,22 @@ async function handleSignedIn(user) {
 // ---------- Onboarding ----------
 function renderOnboardSlide() {
   const slide = ONBOARD_SLIDES[onboardIndex];
+  const isLast = onboardIndex === ONBOARD_SLIDES.length - 1;
+  const isAuthed = Boolean(currentAuthUser || hasPersistedAuth());
   $("onboardArt").src = slide.art;
   $("onboardTitle").textContent = slide.title;
   $("onboardDesc").textContent = slide.desc;
-  $("onboardNextLabel").textContent = slide.cta;
+  $("onboardNextLabel").textContent = isLast && !isAuthed ? "Continue to Sign In" : slide.cta;
   $("onboardProgressFill").style.width = `${((onboardIndex + 1) / ONBOARD_SLIDES.length) * 100}%`;
   $("onboardBackBtn").style.visibility = onboardIndex === 0 ? "hidden" : "visible";
-  $("onboardSkipBtn").hidden = onboardIndex === ONBOARD_SLIDES.length - 1;
+  $("onboardSkipBtn").hidden = isLast;
 }
 
 function openOnboarding() {
   onboardIndex = 0;
   renderOnboardSlide();
   $("onboardingOverlay").hidden = false;
+  if ($("authOverlay")) $("authOverlay").hidden = true;
   updateAppChromeVisibility();
 }
 
@@ -509,7 +512,7 @@ function closeOnboarding(goSpeak = false) {
   state.onboardingSeen = true;
   saveState(state);
   $("onboardingOverlay").hidden = true;
-  if (!currentAuthUser) {
+  if (!currentAuthUser && !hasPersistedAuth()) {
     pendingGoSpeak = Boolean(goSpeak);
     showAuthGate();
   } else {
@@ -1663,14 +1666,12 @@ async function init() {
   syncLegalCheckboxUi();
 
   // Exact flow:
-  // 1) New users: 3 Intro Pages -> Sign In / Sign Up -> Home (Home NEVER flashes before login)
-  // 2) Users who already signed in once: go straight to Home (auth page NEVER re-opens unless they tap Sign out)
-  if (!state.onboardingSeen) {
-    openOnboarding();
-  } else if (hasPersistedAuth()) {
+  // 1) Users NOT signed in yet: ALWAYS show the 3 how-to-use intro pages -> Sign In / Sign Up -> Home
+  // 2) Users who already signed in once: go straight to Home (intro & login NEVER re-open unless they tap Sign out)
+  if (hasPersistedAuth()) {
     hideAuthGate();
   } else {
-    showAuthGate();
+    openOnboarding();
   }
   updateAppChromeVisibility();
 
@@ -1694,10 +1695,10 @@ async function init() {
           currentUserProfile = null;
           activeSignInUid = null;
           updateAccountCard();
-          if (!state.onboardingSeen) {
+          const onboardingOpen = Boolean($("onboardingOverlay") && !$("onboardingOverlay").hidden);
+          const authOpen = Boolean($("authOverlay") && !$("authOverlay").hidden);
+          if (!onboardingOpen && !authOpen) {
             openOnboarding();
-          } else {
-            showAuthGate();
           }
         } else {
           // Keep the signed-in user on Home (never re-open the login screen after first sign-in)

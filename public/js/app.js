@@ -21,6 +21,22 @@ import {
   autoInsertSystemText,
   bindBubbleListeners,
 } from "./native-bridge.js";
+import {
+  isCloudAvailable,
+  initFirebase,
+  onAuthChange,
+  resolveRedirectResult,
+  signUpWithEmail,
+  signInWithEmail,
+  signInWithGoogle,
+  signOutUser,
+  ensureUserProfile,
+  syncProfileToCloud,
+  syncNoteToCloud,
+  deleteNoteFromCloud,
+  fetchNotesFromCloud,
+  friendlyAuthError,
+} from "./firebase-service.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) =>
@@ -192,6 +208,205 @@ function setVoiceLevel(lvl) {
   });
 }
 
+// ---------- Auth, Legal Pages & Cloud Sync ----------
+let currentAuthUser = null;
+let authMode = "signin"; // "signin" | "signup"
+let pendingGoSpeak = false;
+let cloudSyncTimer = null;
+
+function setAuthNotice(msg, isError = false) {
+  const el = $("authNotice");
+  if (!el) return;
+  if (!msg) {
+    el.hidden = true;
+    el.textContent = "";
+    el.classList.remove("error");
+    return;
+  }
+  el.hidden = false;
+  el.textContent = msg;
+  el.classList.toggle("error", isError);
+}
+
+function setAuthMode(mode) {
+  authMode = mode === "signup" ? "signup" : "signin";
+  const isSignUp = authMode === "signup";
+  $("authTabSignIn")?.setAttribute("aria-selected", String(!isSignUp));
+  $("authTabSignUp")?.setAttribute("aria-selected", String(isSignUp));
+  if ($("authNameWrap")) $("authNameWrap").hidden = !isSignUp;
+  if ($("authTitle")) $("authTitle").textContent = isSignUp ? "Create your account" : "Welcome back";
+  if ($("authSubtitle")) {
+    $("authSubtitle").textContent = isSignUp
+      ? "Save your voice notes, language & custom words in the cloud."
+      : "Sign in to sync your voice notes & custom words safely.";
+  }
+  if ($("authSubmitLabel")) $("authSubmitLabel").textContent = isSignUp ? "Continue" : "Sign In";
+  if ($("authPasswordInput")) {
+    $("authPasswordInput").setAttribute("autocomplete", isSignUp ? "new-password" : "current-password");
+  }
+  setAuthNotice("");
+}
+
+function syncLegalCheckboxUi() {
+  const checked = Boolean($("authLegalCheck")?.checked);
+  [$("authSubmitBtn"), $("googleSignInBtn")].forEach((btn) => {
+    if (!btn) return;
+    btn.classList.toggle("is-soft-disabled", !checked);
+    btn.setAttribute("aria-disabled", String(!checked));
+  });
+}
+
+function ensureLegalAccepted() {
+  if ($("authLegalCheck")?.checked) return true;
+  setAuthNotice("Please tick the box to agree to the Terms & Conditions and Privacy Policy first.", true);
+  toast("Please agree to Terms & Privacy Policy");
+  return false;
+}
+
+function updateAppChromeVisibility() {
+  const blocking =
+    ($("onboardingOverlay") && !$("onboardingOverlay").hidden) ||
+    ($("authOverlay") && !$("authOverlay").hidden);
+  if ($("bottomNavBar")) $("bottomNavBar").hidden = Boolean(blocking);
+}
+
+function showAuthGate() {
+  if ($("authOverlay")) $("authOverlay").hidden = false;
+  syncLegalCheckboxUi();
+  if (!isCloudAvailable()) {
+    setAuthNotice("Firebase project keys are not connected yet. Sign-in will go live once Firebase is linked.");
+  }
+  updateAppChromeVisibility();
+}
+
+function hideAuthGate() {
+  if ($("authOverlay")) $("authOverlay").hidden = true;
+  updateAppChromeVisibility();
+}
+
+async function openLegalPage(kind) {
+  const isPrivacy = kind === "privacy";
+  const url = isPrivacy ? "/privacy.html" : "/terms.html";
+  if ($("legalTitle")) $("legalTitle").textContent = isPrivacy ? "Privacy Policy" : "Terms & Conditions";
+  const wrap = $("legalContentWrap");
+  if (!wrap) return;
+  wrap.innerHTML = `<div class="legal-card"><p>Loading…</p></div>`;
+  if ($("legalOverlay")) $("legalOverlay").hidden = false;
+  try {
+    const res = await fetch(url);
+    const html = await res.text();
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const card = doc.querySelector("article.legal-card");
+    if (card) {
+      card.querySelector("button.cta-btn")?.remove();
+      wrap.innerHTML = card.outerHTML;
+    } else {
+      window.location.href = url;
+    }
+  } catch {
+    wrap.innerHTML = `<div class="legal-card"><p>Could not load document. <a href="${url}" class="auth-legal-link">Open page directly</a></p></div>`;
+  }
+}
+
+function closeLegalPage() {
+  if ($("legalOverlay")) $("legalOverlay").hidden = true;
+}
+
+function updateAccountCard() {
+  const nameEl = $("accountName");
+  const emailEl = $("accountEmail");
+  const avatarEl = $("accountAvatar");
+  const badgeEl = $("cloudSyncBadge");
+  const signOutBtn = $("signOutBtn");
+  const syncBtn = $("syncNowBtn");
+  if (!nameEl || !emailEl || !avatarEl || !badgeEl) return;
+
+  if (!currentAuthUser) {
+    nameEl.textContent = "Not signed in";
+    emailEl.textContent = isCloudAvailable()
+      ? "Sign in to sync your notes across devices"
+      : "Firebase setup pending";
+    avatarEl.textContent = "S";
+    badgeEl.textContent = "Offline only";
+    badgeEl.classList.remove("ok");
+    if (signOutBtn) signOutBtn.textContent = "Sign In";
+    if (syncBtn) syncBtn.disabled = true;
+    return;
+  }
+
+  const displayName = currentAuthUser.displayName || currentAuthUser.email?.split("@")[0] || "Swar User";
+  nameEl.textContent = displayName;
+  emailEl.textContent = currentAuthUser.email || "";
+  if (currentAuthUser.photoURL) {
+    avatarEl.innerHTML = `<img src="${esc(currentAuthUser.photoURL)}" alt="">`;
+  } else {
+    avatarEl.textContent = displayName.charAt(0).toUpperCase();
+  }
+  badgeEl.textContent = "Synced with Cloud Firestore";
+  badgeEl.classList.add("ok");
+  if (signOutBtn) signOutBtn.textContent = "Sign out";
+  if (syncBtn) syncBtn.disabled = false;
+}
+
+function scheduleCloudProfileSync() {
+  if (!currentAuthUser || !isCloudAvailable()) return;
+  clearTimeout(cloudSyncTimer);
+  cloudSyncTimer = setTimeout(() => {
+    syncProfileToCloud(currentAuthUser, state).catch(() => {});
+  }, 1200);
+}
+
+async function handleSignedIn(user) {
+  currentAuthUser = user;
+  hideAuthGate();
+  updateAccountCard();
+  if (pendingGoSpeak) {
+    pendingGoSpeak = false;
+    switchTab("speak");
+  }
+  try {
+    const profile = await ensureUserProfile(user, state);
+    if (profile?.dictionary?.length && !state.dictionary?.length) {
+      state.dictionary = profile.dictionary;
+      saveState(state);
+      renderWordsAndShortcuts();
+    }
+    const cloudNotes = await fetchNotesFromCloud(user);
+    if (cloudNotes.length) {
+      const seen = new Set((state.history || []).map((h) => h.id));
+      let added = 0;
+      for (const cn of cloudNotes) {
+        if (cn?.id && !seen.has(cn.id)) {
+          state.history.push(cn);
+          seen.add(cn.id);
+          added++;
+        }
+      }
+      if (added) {
+        state.history.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+        if (state.history.length > 200) state.history.length = 200;
+        saveState(state);
+        renderNotes();
+        updateWordBadges();
+      }
+    }
+    // Push any local notes created before signup (non-blocking)
+    for (const note of (state.history || []).slice(0, 20)) {
+      if (!note.isSample) {
+        syncNoteToCloud(user, note).catch(() => {});
+      }
+    }
+    await syncProfileToCloud(user, state);
+  } catch (err) {
+    const badgeEl = $("cloudSyncBadge");
+    if (badgeEl) {
+      badgeEl.textContent = "Sync paused · Retry later";
+      badgeEl.classList.remove("ok");
+    }
+    void err;
+  }
+}
+
 // ---------- Onboarding ----------
 function renderOnboardSlide() {
   const slide = ONBOARD_SLIDES[onboardIndex];
@@ -208,13 +423,20 @@ function openOnboarding() {
   onboardIndex = 0;
   renderOnboardSlide();
   $("onboardingOverlay").hidden = false;
+  updateAppChromeVisibility();
 }
 
 function closeOnboarding(goSpeak = false) {
   state.onboardingSeen = true;
   saveState(state);
   $("onboardingOverlay").hidden = true;
-  if (goSpeak) switchTab("speak");
+  if (!currentAuthUser) {
+    pendingGoSpeak = Boolean(goSpeak);
+    showAuthGate();
+  } else {
+    updateAppChromeVisibility();
+    if (goSpeak) switchTab("speak");
+  }
 }
 
 // ---------- Navigation ----------
@@ -399,7 +621,7 @@ async function commitUtterance(rawText, lang = "en", mode = state.quickMode, isS
   st.classList.add("has-final");
 
   // Save to history
-  state.history.unshift({
+  const newNote = {
     id: uid("h"),
     ts: Date.now(),
     appId: MODE_LABELS[mode]?.appId || "docs",
@@ -412,9 +634,14 @@ async function commitUtterance(rawText, lang = "en", mode = state.quickMode, isS
     dictionaryHits: res.stats.dictionaryHits,
     snippetsExpanded: res.stats.snippetsExpanded,
     isSample,
-  });
+  };
+  state.history.unshift(newNote);
   if (state.history.length > 200) state.history.length = 200;
   saveState(state);
+  if (currentAuthUser && !isSample) {
+    syncNoteToCloud(currentAuthUser, newNote).catch(() => {});
+    scheduleCloudProfileSync();
+  }
 
   // Copy & auto-paste on Android
   if (state.autoCopy && navigator.clipboard?.writeText) {
@@ -511,8 +738,13 @@ function bindNoteCardActions(container) {
   });
   container.querySelectorAll("[data-del-note]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.history = state.history.filter((h) => h.id !== btn.dataset.delNote);
+      const delId = btn.dataset.delNote;
+      state.history = state.history.filter((h) => h.id !== delId);
       saveState(state);
+      if (currentAuthUser) {
+        deleteNoteFromCloud(currentAuthUser, delId).catch(() => {});
+        scheduleCloudProfileSync();
+      }
       renderNotes();
       updateWordBadges();
       toast("Note removed");
@@ -1175,10 +1407,128 @@ function bindEvents() {
       },
     });
   }
+
+  // Auth Tabs & Mandatory Legal Checkbox
+  document.querySelectorAll(".auth-tab[data-auth-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => setAuthMode(btn.dataset.authMode));
+  });
+
+  $("authLegalCheck")?.addEventListener("change", () => {
+    syncLegalCheckboxUi();
+    if ($("authLegalCheck").checked) setAuthNotice("");
+  });
+
+  // Legal document links (works on Auth screen AND Settings)
+  document.querySelectorAll("[data-open-legal]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openLegalPage(btn.dataset.openLegal);
+    });
+  });
+  $("legalBackBtn")?.addEventListener("click", closeLegalPage);
+
+  // Email / Password Sign In & Sign Up
+  $("authForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!ensureLegalAccepted()) return;
+    if (!isCloudAvailable()) {
+      setAuthNotice("Cloud sign-in is being connected right now. Please try again soon.", true);
+      return;
+    }
+    const name = $("authNameInput")?.value.trim() || "";
+    const email = $("authEmailInput")?.value.trim() || "";
+    const password = $("authPasswordInput")?.value || "";
+    if (!email || !password) {
+      setAuthNotice("Please enter both email and password.", true);
+      return;
+    }
+    if (authMode === "signup" && password.length < 6) {
+      setAuthNotice("Password must be at least 6 characters long.", true);
+      return;
+    }
+    const btn = $("authSubmitBtn");
+    const label = $("authSubmitLabel");
+    if (btn) btn.disabled = true;
+    if (label) label.textContent = authMode === "signup" ? "Creating…" : "Signing in…";
+    setAuthNotice("");
+    try {
+      const user =
+        authMode === "signup"
+          ? await signUpWithEmail({ name, email, password })
+          : await signInWithEmail({ email, password });
+      if (user) {
+        await handleSignedIn(user);
+        toast(authMode === "signup" ? "Welcome to Swar Type!" : "Signed in");
+      }
+    } catch (err) {
+      setAuthNotice(friendlyAuthError(err), true);
+    } finally {
+      if (btn) btn.disabled = false;
+      if (label) label.textContent = authMode === "signup" ? "Continue" : "Sign In";
+    }
+  });
+
+  // Google Sign-In
+  $("googleSignInBtn")?.addEventListener("click", async () => {
+    if (!ensureLegalAccepted()) return;
+    if (!isCloudAvailable()) {
+      setAuthNotice("Cloud sign-in is being connected right now. Please try again soon.", true);
+      return;
+    }
+    const btn = $("googleSignInBtn");
+    if (btn) btn.disabled = true;
+    setAuthNotice("");
+    try {
+      const user = await signInWithGoogle();
+      if (user) {
+        await handleSignedIn(user);
+        toast("Signed in with Google");
+      }
+    } catch (err) {
+      setAuthNotice(friendlyAuthError(err), true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  // Settings Account actions
+  $("syncNowBtn")?.addEventListener("click", async () => {
+    if (!currentAuthUser || !isCloudAvailable()) {
+      toast("Sign in to sync your notes");
+      return;
+    }
+    try {
+      await syncProfileToCloud(currentAuthUser, state);
+      for (const note of (state.history || []).slice(0, 30)) {
+        if (!note.isSample) await syncNoteToCloud(currentAuthUser, note);
+      }
+      updateAccountCard();
+      toast("Synced to cloud");
+    } catch {
+      toast("Could not sync right now");
+    }
+  });
+
+  $("signOutBtn")?.addEventListener("click", async () => {
+    if (!currentAuthUser) {
+      showAuthGate();
+      return;
+    }
+    try {
+      await signOutUser();
+      currentAuthUser = null;
+      updateAccountCard();
+      showAuthGate();
+      toast("Signed out");
+    } catch {
+      toast("Could not sign out");
+    }
+  });
 }
 
 // ---------- Boot ----------
-function init() {
+async function init() {
   buildWaveBars();
   updateGreeting();
   $("settingsAutoCopy").checked = state.autoCopy;
@@ -1190,9 +1540,46 @@ function init() {
   updateWordBadges();
   bindEvents();
   refreshNativeCard();
+  updateAccountCard();
+  setAuthMode("signin");
+  syncLegalCheckboxUi();
 
-  if (!state.onboardingSeen) {
-    openOnboarding();
+  // Initialize Firebase auth state (if project keys are configured)
+  let hasResolvedAuth = false;
+  if (isCloudAvailable()) {
+    try {
+      await initFirebase();
+      const redirectUser = await resolveRedirectResult();
+      if (redirectUser) {
+        await handleSignedIn(redirectUser);
+        hasResolvedAuth = true;
+      }
+      onAuthChange((user) => {
+        if (user) {
+          handleSignedIn(user);
+        } else {
+          currentAuthUser = null;
+          updateAccountCard();
+          if (!state.onboardingSeen) {
+            openOnboarding();
+          } else {
+            showAuthGate();
+          }
+        }
+        hasResolvedAuth = true;
+      });
+    } catch (err) {
+      void err;
+    }
+  }
+
+  // Exact flow: 3 Intro Pages -> Sign In / Sign Up -> Home
+  if (!hasResolvedAuth) {
+    if (!state.onboardingSeen) {
+      openOnboarding();
+    } else if (!currentAuthUser) {
+      showAuthGate();
+    }
   }
 
   engine.init().catch((err) => {

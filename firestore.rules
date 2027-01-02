@@ -1,0 +1,294 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following strictly private,
+// per-user data structures (no public read or write access):
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID, length 1..128)
+// Fields:
+//   - uid: string (required, immutable if present on resource, must equal request.auth.uid)
+//   - email: string (required, valid email format, 1..254 chars) - PII, owner-only
+//   - displayName: string (required, 0..120 chars)
+//   - photoURL: string | null (optional, empty string or valid http/https URL, <= 1024 chars)
+//   - language: string (required, 1..32 chars)
+//   - quickMode: string (required, one of ['clean', 'raw', 'message', 'list'])
+//   - dictionary: list (required, <= 500 items)
+//   - snippets: list (required, <= 500 items)
+//   - stats: map (required, keys only: totalWords, dailyWords, dailyDate)
+//       - totalWords: number (required, >= 0)
+//       - dailyWords: number (required, >= 0)
+//       - dailyDate: string (required, <= 32 chars)
+//   - legalAccepted: bool (required, must be true)
+//   - legalAcceptedAt: timestamp | number (required, number >= 0)
+//   - legalVersion: string (required, 1..32 chars)
+//   - updatedAt: timestamp | number (required, number >= 0)
+//   - createdAt: timestamp | number (required, immutable if present on resource, number >= 0)
+//
+// Subcollection: users/{uid}/notes
+// Document ID: {noteId} (length 1..128)
+// Fields:
+//   - id: string (required, immutable if present on resource, 1..128 chars)
+//   - ts: timestamp | number (required, number >= 0)
+//   - appId: string (required, 1..40 chars)
+//   - mode: string (required, 1..40 chars)
+//   - lang: string (required, 1..32 chars)
+//   - raw: string (required, 0..50000 chars)
+//   - cleaned: string (required, 0..50000 chars)
+//   - fillersRemoved: number (optional, >= 0)
+//   - corrections: number (optional, >= 0)
+//   - dictionaryHits: number (optional, >= 0)
+//   - snippetsExpanded: list (optional, <= 100 items; strings when non-empty)
+//   - isSample: bool (optional)
+//   - updatedAt: timestamp | number (optional, number >= 0)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated user.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path scoped by userId.
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the document ID is a non-empty string within length bounds.
+    function isValidDocId(docId, maxLen) {
+      return docId is string && docId.size() > 0 && docId.size() <= maxLen;
+    }
+
+    // Validate required fields exist on a map.
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate a map contains only allowed fields.
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Ensure a field is immutable on update if it already exists on resource.data.
+    function isImmutableIfPresent(field) {
+      return !(field in resource.data) ||
+        (field in request.resource.data && request.resource.data[field] == resource.data[field]);
+    }
+
+    // Validate a string field length within [minLen, maxLen].
+    function isValidString(value, minLen, maxLen) {
+      return value is string && value.size() >= minLen && value.size() <= maxLen;
+    }
+
+    // Validate email format and max length (RFC 5321 cap: 254 chars).
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() > 0 &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate HTTP/HTTPS URL format (prevents javascript:/data: schemes).
+    function isValidUrl(url) {
+      return url is string &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    // Validate optional photoURL (omitted, null, empty string, or http/https URL <= 1024 chars).
+    function isValidOptionalPhotoURL(data) {
+      return !('photoURL' in data) ||
+        data.photoURL == null ||
+        data.photoURL == '' ||
+        (data.photoURL is string &&
+          data.photoURL.size() <= 1024 &&
+          isValidUrl(data.photoURL));
+    }
+
+    // Validate a Firestore timestamp or non-negative numeric epoch value.
+    function isTimestampOrNumber(value) {
+      return value is timestamp ||
+        (value is number && value >= 0 && value <= 9999999999999);
+    }
+
+    // Validate a list enforces a maximum item count.
+    function isValidList(value, maxSize) {
+      return value is list && value.size() <= maxSize;
+    }
+
+    // Validate an optional non-negative number.
+    function isValidOptionalNonNegativeNumber(data, field) {
+      return !(field in data) || (data[field] is number && data[field] >= 0);
+    }
+
+    // Validate the user stats map schema and bounds.
+    function isValidStats(stats) {
+      let requiredStatsKeys = ['totalWords', 'dailyWords', 'dailyDate'];
+      return stats is map &&
+        hasOnlyAllowedFields(stats, requiredStatsKeys) &&
+        hasRequiredFields(stats, requiredStatsKeys) &&
+        stats.totalWords is number && stats.totalWords >= 0 &&
+        stats.dailyWords is number && stats.dailyWords >= 0 &&
+        isValidString(stats.dailyDate, 0, 32);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, uid) {
+      let requiredFields = [
+        'uid',
+        'email',
+        'displayName',
+        'language',
+        'quickMode',
+        'dictionary',
+        'snippets',
+        'stats',
+        'legalAccepted',
+        'legalAcceptedAt',
+        'legalVersion',
+        'updatedAt',
+        'createdAt'
+      ];
+      let allowedFields = [
+        'uid',
+        'email',
+        'displayName',
+        'photoURL',
+        'language',
+        'quickMode',
+        'dictionary',
+        'snippets',
+        'stats',
+        'legalAccepted',
+        'legalAcceptedAt',
+        'legalVersion',
+        'updatedAt',
+        'createdAt'
+      ];
+      let validModes = ['clean', 'raw', 'message', 'list'];
+
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        isValidString(data.uid, 1, 128) &&
+        data.uid == uid &&
+        data.uid == request.auth.uid &&
+        isValidEmail(data.email) &&
+        isValidString(data.displayName, 0, 120) &&
+        isValidOptionalPhotoURL(data) &&
+        isValidString(data.language, 1, 32) &&
+        data.quickMode is string && data.quickMode in validModes &&
+        isValidList(data.dictionary, 500) &&
+        isValidList(data.snippets, 500) &&
+        isValidStats(data.stats) &&
+        data.legalAccepted is bool && data.legalAccepted == true &&
+        isTimestampOrNumber(data.legalAcceptedAt) &&
+        isValidString(data.legalVersion, 1, 32) &&
+        isTimestampOrNumber(data.updatedAt) &&
+        isTimestampOrNumber(data.createdAt);
+    }
+
+    function isValidNote(data) {
+      let requiredFields = ['id', 'ts', 'appId', 'mode', 'lang', 'raw', 'cleaned'];
+      let allowedFields = [
+        'id',
+        'ts',
+        'appId',
+        'mode',
+        'lang',
+        'raw',
+        'cleaned',
+        'fillersRemoved',
+        'corrections',
+        'dictionaryHits',
+        'snippetsExpanded',
+        'isSample',
+        'updatedAt'
+      ];
+
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        isValidString(data.id, 1, 128) &&
+        isTimestampOrNumber(data.ts) &&
+        isValidString(data.appId, 1, 40) &&
+        isValidString(data.mode, 1, 40) &&
+        isValidString(data.lang, 1, 32) &&
+        isValidString(data.raw, 0, 50000) &&
+        isValidString(data.cleaned, 0, 50000) &&
+        isValidOptionalNonNegativeNumber(data, 'fillersRemoved') &&
+        isValidOptionalNonNegativeNumber(data, 'corrections') &&
+        isValidOptionalNonNegativeNumber(data, 'dictionaryHits') &&
+        (!('snippetsExpanded' in data) ||
+          (isValidList(data.snippetsExpanded, 100) &&
+            (data.snippetsExpanded.size() == 0 ||
+              isValidString(data.snippetsExpanded[0], 0, 200)))) &&
+        (!('isSample' in data) || data.isSample is bool) &&
+        (!('updatedAt' in data) || isTimestampOrNumber(data.updatedAt));
+    }
+
+    // ===============================================================
+    // User Profile & Settings (Strictly Private / Owner-Only)
+    // ===============================================================
+
+    match /users/{uid} {
+      // Strictly owner-only read; contains PII (email) and private preferences.
+      allow read: if isOwner(uid);
+
+      // Owner-only create with full schema, UID binding, and legal acceptance checks.
+      allow create: if isOwner(uid) &&
+        isValidDocId(uid, 128) &&
+        isValidUser(request.resource.data, uid);
+
+      // Owner-only update with full schema validation and immutable uid/createdAt protection.
+      allow update: if isOwner(uid) &&
+        isValidUser(request.resource.data, uid) &&
+        isImmutableIfPresent('uid') &&
+        isImmutableIfPresent('createdAt');
+
+      // Owner-only account document deletion.
+      allow delete: if isOwner(uid);
+
+      // ===============================================================
+      // Synced Voice Notes Subcollection (Strictly Private / Owner-Only)
+      // ===============================================================
+
+      match /notes/{noteId} {
+        // Strictly owner-only read (supports get and list queries under own path).
+        allow read: if isOwner(uid);
+
+        // Owner-only create with noteId length cap and strict schema validation.
+        allow create: if isOwner(uid) &&
+          isValidDocId(noteId, 128) &&
+          isValidNote(request.resource.data);
+
+        // Owner-only update with full schema validation and immutable id protection.
+        allow update: if isOwner(uid) &&
+          isValidDocId(noteId, 128) &&
+          isValidNote(request.resource.data) &&
+          isImmutableIfPresent('id');
+
+        // Owner-only note deletion.
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // ===============================================================
+    // Default Deny Rule
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

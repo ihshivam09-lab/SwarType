@@ -18,7 +18,7 @@ const appCheckSiteKey = process.env.FIREBASE_APP_CHECK_SITE_KEY || "";
 
 const hasAll = Boolean(envConfig.apiKey && envConfig.projectId && envConfig.appId);
 if (!hasAll) {
-  console.log("[Firebase] Env vars not set yet — keeping placeholder firebase-config.js in dist/.");
+  console.log("[Firebase] No env override set — using configured firebase-config.js defaults.");
   process.exit(0);
 }
 

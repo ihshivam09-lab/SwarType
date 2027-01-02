@@ -1,15 +1,15 @@
-// Firebase client configuration for Swar Type.
-// Replaced automatically at build time from environment variables via scripts/inject-firebase-config.mjs
-// (FIREBASE_API_KEY, FIREBASE_AUTH_DOMAIN, FIREBASE_PROJECT_ID, FIREBASE_STORAGE_BUCKET,
-// FIREBASE_MESSAGING_SENDER_ID, FIREBASE_APP_ID).
+// Firebase client configuration for Swar Type (project: swar-type).
+// Note: Firebase Web SDK config values are public client identifiers.
+// Access control is strictly enforced by firestore.rules, Authorized Domains, and App Check.
 
 export const FIREBASE_CONFIG = globalThis.__SWAR_FIREBASE_CONFIG__ || {
-  apiKey: "",
-  authDomain: "",
-  projectId: "",
-  storageBucket: "",
-  messagingSenderId: "",
-  appId: "",
+  apiKey: "AIzaSyBhYzTfjzYQGHCS9Bmz3EmD6ueLxTzRCu4",
+  authDomain: "swar-type.firebaseapp.com",
+  projectId: "swar-type",
+  storageBucket: "swar-type.firebasestorage.app",
+  messagingSenderId: "688379670195",
+  appId: "1:688379670195:web:209c6d2a1b1fd146d30ac6",
+  measurementId: "G-3NF7R6H52H",
 };
 
 export const APP_CHECK_SITE_KEY = globalThis.__SWAR_APP_CHECK_SITE_KEY__ || "";

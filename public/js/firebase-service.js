@@ -103,18 +103,26 @@ export async function signInWithGoogle() {
   if (!a) throw new Error("Firebase is not connected yet. Add your Firebase project keys to enable Google Sign-In.");
   const provider = new sdkAuth.GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
+  const isCoopIsolated = Boolean(globalThis.crossOriginIsolated);
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+  if (isCoopIsolated || isMobile) {
+    // Under COOP: same-origin (required for multi-threaded WASM) or mobile browsers/WebViews,
+    // signInWithRedirect is reliable and avoids cross-origin popup blocking.
+    await sdkAuth.signInWithRedirect(a, provider);
+    return null;
+  }
   try {
     const cred = await sdkAuth.signInWithPopup(a, provider);
     return cred.user;
   } catch (err) {
     const code = err?.code || "";
-    // Under COOP: same-origin or mobile WebViews, popup may be blocked — fall back to redirect.
+    if (code === "auth/popup-closed-by-user") throw err;
     if (
       code === "auth/popup-blocked" ||
-      code === "auth/popup-closed-by-user" ||
-      code === "auth/operation-not-supported-in-this-environment"
+      code === "auth/cancelled-popup-request" ||
+      code === "auth/operation-not-supported-in-this-environment" ||
+      code === "auth/internal-error"
     ) {
-      if (code === "auth/popup-closed-by-user") throw err;
       await sdkAuth.signInWithRedirect(a, provider);
       return null;
     }

@@ -66,15 +66,49 @@ const DIRECT_MODEL_MIRRORS = [
   "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/",
 ];
 
-async function fetchModelFile(url) {
+function modelCacheKey(filename) {
+  return `${self.location.origin}/__swartype_model_cache__/${filename}.gz`;
+}
+
+async function saveModelToCache(filename, arrayBuffer) {
+  if (typeof caches === "undefined" || !arrayBuffer || !arrayBuffer.byteLength) return;
+  try {
+    const cache = await caches.open(MODEL_CACHE_NAME);
+    await cache.put(
+      modelCacheKey(filename),
+      new Response(arrayBuffer, {
+        headers: {
+          "Content-Type": "application/gzip",
+          "Content-Length": String(arrayBuffer.byteLength),
+        },
+      })
+    );
+  } catch {}
+}
+
+async function isModelCached(filename) {
+  if (typeof caches === "undefined") return false;
+  try {
+    const clean = String(filename || "").replace(/\.gz$/, "");
+    const cache = await caches.open(MODEL_CACHE_NAME);
+    const hit = await cache.match(modelCacheKey(clean));
+    return Boolean(hit);
+  } catch {
+    return false;
+  }
+}
+
+async function fetchModelFile(url, { skipCacheWrite = false } = {}) {
   const filename = url.split("/").pop().replace(/\.gz$/, "");
-  const cacheKey = `${self.location.origin}/__swartype_model_cache__/${filename}.gz`;
-  let cache = null;
+  const cacheKey = modelCacheKey(filename);
   if (typeof caches !== "undefined") {
     try {
-      cache = await caches.open(MODEL_CACHE_NAME);
+      const cache = await caches.open(MODEL_CACHE_NAME);
       const hit = await cache.match(cacheKey);
-      if (hit) return hit;
+      if (hit) {
+        hit._swarFromCache = true;
+        return hit;
+      }
     } catch {}
   }
 
@@ -97,11 +131,11 @@ async function fetchModelFile(url) {
     try {
       const r = await fetchWithRetry(candidate, 1);
       if (r.ok) {
-        if (cache && candidate.endsWith(".gz")) {
-          try {
-            await cache.put(cacheKey, r.clone());
-          } catch {}
-        }
+        // Return immediately so caller can stream real-time 0% -> 100% progress.
+        // Callers that stream via getReader() write the completed buffer to CacheStorage afterward.
+        r._swarFromCache = false;
+        r._swarShouldCache = !skipCacheWrite && candidate.endsWith(".gz");
+        r._swarCacheFilename = filename;
         return r;
       }
       lastErr = new Error(`${candidate}: ${r.status}`);
@@ -592,41 +626,52 @@ export class VoiceEngine {
 
     (async () => {
       try {
+        const r = await fetchModelFile(MODEL_BASE + M.file, { skipCacheWrite: true });
+        const fromCache = Boolean(r._swarFromCache);
         const estimatedTotal = M.mb * 1e6;
-        this.cb.onDownload?.({ file: M.file, name: M.name, loaded: 0, total: estimatedTotal, pct: 0, stage: "downloading" });
-        const r = await fetchModelFile(MODEL_BASE + M.file);
         const rawHeaderLen = Number(r.headers.get("content-length")) || 0;
         let total = rawHeaderLen > 0 ? rawHeaderLen : estimatedTotal;
-        const rd = r.body?.getReader?.();
         let rawBuf;
-        if (rd) {
-          const parts = [];
-          let got = 0;
-          let lastEmitTs = 0;
-          let lastPct = -1;
-          for (;;) {
-            const { done: d, value } = await rd.read();
-            if (d) break;
-            parts.push(value);
-            got += value.length;
-            if (got > total) total = got;
-            const now = performance.now();
-            const pct = Math.min(98, total > 0 ? Math.round((got / total) * 100) : 0);
-            if (pct !== lastPct || now - lastEmitTs >= 65) {
-              lastPct = pct;
-              lastEmitTs = now;
-              this.cb.onDownload?.({ file: M.file, name: M.name, loaded: got, total, pct, stage: "downloading" });
-            }
-          }
-          total = Math.max(total, got);
-          this.cb.onDownload?.({ file: M.file, name: M.name, loaded: got, total, pct: 99, stage: "initializing" });
-          rawBuf = await new Blob(parts).arrayBuffer();
-        } else {
-          this.cb.onDownload?.({ file: M.file, name: M.name, loaded: 0, total, pct: 45, stage: "downloading" });
+
+        if (fromCache) {
+          // Already saved offline on this device — load silently with zero download UI
           rawBuf = await r.arrayBuffer();
-          total = Math.max(total, rawBuf.byteLength);
+        } else {
+          this.cb.onDownload?.({ file: M.file, name: M.name, loaded: 0, total, pct: 0, stage: "downloading" });
+          const rd = r.body?.getReader?.();
+          if (rd) {
+            const parts = [];
+            let got = 0;
+            let lastEmitTs = 0;
+            let lastPct = -1;
+            for (;;) {
+              const { done: d, value } = await rd.read();
+              if (d) break;
+              parts.push(value);
+              got += value.length;
+              if (got > total) total = got;
+              const now = performance.now();
+              const pct = Math.min(98, total > 0 ? Math.round((got / total) * 100) : 0);
+              if (pct !== lastPct || now - lastEmitTs >= 65) {
+                lastPct = pct;
+                lastEmitTs = now;
+                this.cb.onDownload?.({ file: M.file, name: M.name, loaded: got, total, pct, stage: "downloading" });
+              }
+            }
+            total = Math.max(total, got);
+            this.cb.onDownload?.({ file: M.file, name: M.name, loaded: got, total, pct: 99, stage: "initializing" });
+            rawBuf = await new Blob(parts).arrayBuffer();
+          } else {
+            this.cb.onDownload?.({ file: M.file, name: M.name, loaded: 0, total, pct: 45, stage: "downloading" });
+            rawBuf = await r.arrayBuffer();
+            total = Math.max(total, rawBuf.byteLength);
+          }
+          // Save completed download to CacheStorage once so future launches never re-download
+          if (r._swarShouldCache && r._swarCacheFilename) {
+            saveModelToCache(r._swarCacheFilename, rawBuf.slice(0)).catch(() => {});
+          }
+          this.cb.onDownload?.({ file: M.file, name: M.name, loaded: total, total, pct: 99, stage: "initializing" });
         }
-        this.cb.onDownload?.({ file: M.file, name: M.name, loaded: total, total, pct: 99, stage: "initializing" });
         const buf = await gunzip(rawBuf);
         this.worker.postMessage({ type: "model", file: M.file, buf }, [buf]);
       } catch (err) {

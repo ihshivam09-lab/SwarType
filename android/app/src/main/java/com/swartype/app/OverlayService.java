@@ -61,6 +61,7 @@ public class OverlayService extends Service {
     private static final String PREF_POS_X = "pos_x";
     private static final String PREF_POS_Y = "pos_y";
     private static final String PREF_POS_EDGE_RIGHT = "pos_edge_right";
+    private static final String PREF_POS_X_RATIO = "pos_x_ratio";
     private static final String PREF_POS_Y_RATIO = "pos_y_ratio";
 
     private static final String CHANNEL_ID = "swartype_overlay_channel";
@@ -70,10 +71,11 @@ public class OverlayService extends Service {
     private static boolean sRunning = false;
 
     private WindowManager windowManager;
-    private FrameLayout rootView;
+    private LinearLayout rootView;
+    private FrameLayout petContainer;
     private View pulseRing;
-    private LinearLayout pill;
-    private TextView labelView;
+    private ImageView petAvatar;
+    private TextView statusBubble;
     private WindowManager.LayoutParams params;
     private ObjectAnimator pulseAnimator;
 
@@ -86,7 +88,7 @@ public class OverlayService extends Service {
     private final Runnable longPressRunnable = () -> {
         if (!dragged) {
             holdTriggered = true;
-            setListeningUi(true, "Listening…");
+            setListeningUi(true, "I am listening…");
             VoiceOverlayPlugin.emitEvent("bubbleHoldStart");
         }
     };
@@ -132,6 +134,7 @@ public class OverlayService extends Service {
                 .remove(PREF_POS_X)
                 .remove(PREF_POS_Y)
                 .remove(PREF_POS_EDGE_RIGHT)
+                .remove(PREF_POS_X_RATIO)
                 .remove(PREF_POS_Y_RATIO)
                 .apply();
     }
@@ -208,7 +211,7 @@ public class OverlayService extends Service {
     }
 
     private boolean startInForeground() {
-        Notification notification = buildNotification("Swar Type bubble is ready");
+        Notification notification = buildNotification("Swar Type pet bubble is ready");
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
@@ -236,7 +239,7 @@ public class OverlayService extends Service {
                     "Swar Type Floating Bubble",
                     NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Keeps the floating voice typing bubble ready over all apps and the home screen.");
+            channel.setDescription("Keeps the cute floating voice typing pet ready over all apps and the home screen.");
             channel.setShowBadge(false);
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.createNotificationChannel(channel);
@@ -286,57 +289,87 @@ public class OverlayService extends Service {
     }
 
     private void showBubble() {
-        rootView = new FrameLayout(this);
+        // Vertical wrapper holding the optional "I am listening…" speech bubble above the cute pet avatar
+        rootView = new LinearLayout(this);
+        rootView.setOrientation(LinearLayout.VERTICAL);
+        rootView.setGravity(Gravity.CENTER_HORIZONTAL);
         rootView.setClipChildren(false);
         rootView.setClipToPadding(false);
-        int pad = dp(8);
+        int pad = dp(4);
         rootView.setPadding(pad, pad, pad, pad);
 
-        // Pulse halo ring visible while actively listening
-        pulseRing = new View(this);
-        GradientDrawable ringBg = new GradientDrawable();
-        ringBg.setShape(GradientDrawable.RECTANGLE);
-        ringBg.setCornerRadius(dp(999));
-        ringBg.setColor(Color.parseColor("#55EF4444"));
-        pulseRing.setBackground(ringBg);
-        pulseRing.setAlpha(0f);
-        FrameLayout.LayoutParams ringLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-        );
-        ringLp.gravity = Gravity.CENTER;
-        rootView.addView(pulseRing, ringLp);
-
-        // Clean blue floating pill matching Swar Type's Sky-Blue & White design
-        pill = new LinearLayout(this);
-        pill.setOrientation(LinearLayout.HORIZONTAL);
-        pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(12), dp(9), dp(8), dp(9));
-        pill.setElevation(dp(8));
-        pill.setBackground(makePillBackground("#2563EB"));
-
-        ImageView micIcon = new ImageView(this);
-        micIcon.setImageResource(R.drawable.ic_overlay_mic);
-        LinearLayout.LayoutParams micLp = new LinearLayout.LayoutParams(dp(18), dp(18));
-        micLp.setMarginEnd(dp(7));
-        pill.addView(micIcon, micLp);
-
-        labelView = new TextView(this);
-        labelView.setText("Speak");
-        labelView.setTextColor(Color.WHITE);
-        labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        labelView.setTypeface(labelView.getTypeface(), android.graphics.Typeface.BOLD);
-        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+        // Mini speech bubble — visible when actively listening
+        statusBubble = new TextView(this);
+        statusBubble.setText("I am listening…");
+        statusBubble.setTextColor(Color.WHITE);
+        statusBubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        statusBubble.setTypeface(statusBubble.getTypeface(), android.graphics.Typeface.BOLD);
+        statusBubble.setPadding(dp(12), dp(6), dp(12), dp(6));
+        statusBubble.setElevation(dp(8));
+        statusBubble.setBackground(makePillBackground("#060D21"));
+        statusBubble.setVisibility(View.GONE);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        labelLp.setMarginEnd(dp(6));
-        pill.addView(labelView, labelLp);
+        statusLp.bottomMargin = dp(6);
+        rootView.addView(statusBubble, statusLp);
 
+        // Circular cute pet container
+        int containerSize = dp(74);
+        int avatarSize = dp(58);
+        petContainer = new FrameLayout(this);
+        petContainer.setClipChildren(false);
+        petContainer.setClipToPadding(false);
+        LinearLayout.LayoutParams containerLp = new LinearLayout.LayoutParams(containerSize, containerSize);
+        rootView.addView(petContainer, containerLp);
+
+        // Animated pulse halo ring visible while actively listening
+        pulseRing = new View(this);
+        GradientDrawable ringBg = new GradientDrawable();
+        ringBg.setShape(GradientDrawable.OVAL);
+        ringBg.setColor(Color.parseColor("#662563EB"));
+        pulseRing.setBackground(ringBg);
+        pulseRing.setAlpha(0f);
+        FrameLayout.LayoutParams ringLp = new FrameLayout.LayoutParams(avatarSize + dp(12), avatarSize + dp(12));
+        ringLp.gravity = Gravity.CENTER;
+        petContainer.addView(pulseRing, ringLp);
+
+        // Circular pet badge with soft sky-blue/white border and elevation
+        FrameLayout badge = new FrameLayout(this);
+        badge.setElevation(dp(10));
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setShape(GradientDrawable.OVAL);
+        badgeBg.setColor(Color.parseColor("#E6F2FF"));
+        badgeBg.setStroke(dp(2), Color.WHITE);
+        badge.setBackground(badgeBg);
+        badge.setClipToOutline(true);
+        badge.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
+
+        petAvatar = new ImageView(this);
+        petAvatar.setImageResource(R.drawable.pet_idle);
+        petAvatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        FrameLayout.LayoutParams avLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        );
+        badge.addView(petAvatar, avLp);
+
+        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(avatarSize, avatarSize);
+        badgeLp.gravity = Gravity.CENTER;
+        petContainer.addView(badge, badgeLp);
+
+        // Small corner close chip to hide the bubble anytime
         ImageView closeIcon = new ImageView(this);
         closeIcon.setImageResource(R.drawable.ic_overlay_close);
         closeIcon.setPadding(dp(4), dp(4), dp(4), dp(4));
-        closeIcon.setContentDescription("Hide floating bubble");
+        closeIcon.setElevation(dp(12));
+        GradientDrawable closeBg = new GradientDrawable();
+        closeBg.setShape(GradientDrawable.OVAL);
+        closeBg.setColor(Color.parseColor("#CC060D21"));
+        closeBg.setStroke(dp(1), Color.WHITE);
+        closeIcon.setBackground(closeBg);
+        closeIcon.setContentDescription("Hide floating pet");
         closeIcon.setOnClickListener(v -> {
             explicitStop = true;
             setAlwaysOnEnabled(this, false);
@@ -344,19 +377,17 @@ public class OverlayService extends Service {
             VoiceOverlayPlugin.emitEvent("overlayDismissed");
             stopSelf();
         });
-        pill.addView(closeIcon, new LinearLayout.LayoutParams(dp(24), dp(24)));
-
-        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-        );
-        pillLp.gravity = Gravity.CENTER;
-        rootView.addView(pill, pillLp);
+        FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(dp(20), dp(20));
+        closeLp.gravity = Gravity.TOP | Gravity.END;
+        closeLp.topMargin = dp(2);
+        closeLp.rightMargin = dp(2);
+        petContainer.addView(closeIcon, closeLp);
 
         int windowType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
 
+        // Small WRAP_CONTENT overlay + FLAG_NOT_FOCUSABLE + FLAG_NOT_TOUCH_MODAL so ALL apps underneath work normally!
         params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -375,10 +406,9 @@ public class OverlayService extends Service {
             applyDefaultBottomCorner(false);
         }
 
-        setupDragAndTap(pill);
+        setupDragAndTap(badge);
         try {
             windowManager.addView(rootView, params);
-            // Refine exact corner alignment once actual width & height are measured
             rootView.post(() -> {
                 if (rootView == null || params == null) return;
                 if (prefs(this).getBoolean(PREF_POS_SAVED, false)) {
@@ -395,8 +425,8 @@ public class OverlayService extends Service {
     private void applyDefaultBottomCorner(boolean saveNow) {
         if (params == null) return;
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        int viewW = (rootView != null && rootView.getWidth() > 0) ? rootView.getWidth() : dp(132);
-        int viewH = (rootView != null && rootView.getHeight() > 0) ? rootView.getHeight() : dp(56);
+        int viewW = (rootView != null && rootView.getWidth() > 0) ? rootView.getWidth() : dp(82);
+        int viewH = (rootView != null && rootView.getHeight() > 0) ? rootView.getHeight() : dp(82);
         int marginX = dp(10);
         int bottomSafe = getNavBarHeight() + dp(18);
         params.x = Math.max(marginX, dm.widthPixels - viewW - marginX);
@@ -407,7 +437,7 @@ public class OverlayService extends Service {
             } catch (Exception ignored) {}
         }
         if (saveNow) {
-            savePosition(true);
+            savePosition();
         }
     }
 
@@ -415,58 +445,69 @@ public class OverlayService extends Service {
         if (params == null) return;
         DisplayMetrics dm = getResources().getDisplayMetrics();
         SharedPreferences p = prefs(this);
-        int viewW = (rootView != null && rootView.getWidth() > 0) ? rootView.getWidth() : dp(132);
-        int viewH = (rootView != null && rootView.getHeight() > 0) ? rootView.getHeight() : dp(56);
-        int marginX = dp(8);
-        int minY = getStatusBarHeight() + dp(8);
-        int maxY = Math.max(minY, dm.heightPixels - viewH - getNavBarHeight() - dp(8));
+        int viewW = (rootView != null && rootView.getWidth() > 0) ? rootView.getWidth() : dp(82);
+        int viewH = (rootView != null && rootView.getHeight() > 0) ? rootView.getHeight() : dp(82);
+        int minX = dp(4);
+        int maxX = Math.max(minX, dm.widthPixels - viewW - dp(4));
+        int minY = getStatusBarHeight() + dp(6);
+        int maxY = Math.max(minY, dm.heightPixels - viewH - getNavBarHeight() - dp(6));
 
-        boolean edgeRight = p.getBoolean(PREF_POS_EDGE_RIGHT, true);
+        float xRatio = p.getFloat(PREF_POS_X_RATIO, -1f);
         float yRatio = p.getFloat(PREF_POS_Y_RATIO, -1f);
 
-        int x = edgeRight ? Math.max(marginX, dm.widthPixels - viewW - marginX) : marginX;
+        int x;
         int y;
+        if (xRatio >= 0f && xRatio <= 1f) {
+            x = Math.round(minX + xRatio * (maxX - minX));
+        } else {
+            x = p.getInt(PREF_POS_X, maxX);
+        }
         if (yRatio >= 0f && yRatio <= 1f) {
             y = Math.round(minY + yRatio * (maxY - minY));
         } else {
             y = p.getInt(PREF_POS_Y, maxY);
         }
-        params.x = x;
+        params.x = Math.max(minX, Math.min(maxX, x));
         params.y = Math.max(minY, Math.min(maxY, y));
     }
 
     private void clampAndApply(int x, int y) {
         if (params == null || rootView == null) return;
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        int viewW = rootView.getWidth() > 0 ? rootView.getWidth() : dp(132);
-        int viewH = rootView.getHeight() > 0 ? rootView.getHeight() : dp(56);
-        int marginX = dp(6);
+        int viewW = rootView.getWidth() > 0 ? rootView.getWidth() : dp(82);
+        int viewH = rootView.getHeight() > 0 ? rootView.getHeight() : dp(82);
+        int minX = dp(4);
         int minY = getStatusBarHeight() + dp(6);
-        int maxX = Math.max(marginX, dm.widthPixels - viewW - marginX);
+        int maxX = Math.max(minX, dm.widthPixels - viewW - dp(4));
         int maxY = Math.max(minY, dm.heightPixels - viewH - getNavBarHeight() - dp(6));
 
-        params.x = Math.max(marginX, Math.min(maxX, x));
+        params.x = Math.max(minX, Math.min(maxX, x));
         params.y = Math.max(minY, Math.min(maxY, y));
         try {
             windowManager.updateViewLayout(rootView, params);
         } catch (Exception ignored) {}
     }
 
-    private void savePosition(boolean edgeRight) {
+    private void savePosition() {
         if (params == null) return;
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        int viewH = (rootView != null && rootView.getHeight() > 0) ? rootView.getHeight() : dp(56);
-        int minY = getStatusBarHeight() + dp(8);
-        int maxY = Math.max(minY, dm.heightPixels - viewH - getNavBarHeight() - dp(8));
-        float ratio = maxY > minY ? (float) (params.y - minY) / (float) (maxY - minY) : 1f;
-        ratio = Math.max(0f, Math.min(1f, ratio));
+        int viewW = (rootView != null && rootView.getWidth() > 0) ? rootView.getWidth() : dp(82);
+        int viewH = (rootView != null && rootView.getHeight() > 0) ? rootView.getHeight() : dp(82);
+        int minX = dp(4);
+        int maxX = Math.max(minX, dm.widthPixels - viewW - dp(4));
+        int minY = getStatusBarHeight() + dp(6);
+        int maxY = Math.max(minY, dm.heightPixels - viewH - getNavBarHeight() - dp(6));
+        float xRatio = maxX > minX ? (float) (params.x - minX) / (float) (maxX - minX) : 1f;
+        float yRatio = maxY > minY ? (float) (params.y - minY) / (float) (maxY - minY) : 1f;
+        xRatio = Math.max(0f, Math.min(1f, xRatio));
+        yRatio = Math.max(0f, Math.min(1f, yRatio));
 
         prefs(this).edit()
                 .putBoolean(PREF_POS_SAVED, true)
                 .putInt(PREF_POS_X, params.x)
                 .putInt(PREF_POS_Y, params.y)
-                .putBoolean(PREF_POS_EDGE_RIGHT, edgeRight)
-                .putFloat(PREF_POS_Y_RATIO, ratio)
+                .putFloat(PREF_POS_X_RATIO, xRatio)
+                .putFloat(PREF_POS_Y_RATIO, yRatio)
                 .apply();
     }
 
@@ -475,7 +516,7 @@ public class OverlayService extends Service {
         bg.setShape(GradientDrawable.RECTANGLE);
         bg.setCornerRadius(dp(999));
         bg.setColor(Color.parseColor(hex));
-        bg.setStroke(dp(1), Color.parseColor("#55FFFFFF"));
+        bg.setStroke(dp(1), Color.parseColor("#66FFFFFF"));
         return bg;
     }
 
@@ -483,7 +524,7 @@ public class OverlayService extends Service {
         touchView.setOnTouchListener(new View.OnTouchListener() {
             private int startX, startY;
             private float touchX, touchY;
-            private final int dragSlop = dp(8);
+            private final int dragSlop = dp(6);
 
             @Override
             public boolean onTouch(View v, MotionEvent event) {
@@ -495,8 +536,8 @@ public class OverlayService extends Service {
                         touchY = event.getRawY();
                         dragged = false;
                         holdTriggered = false;
-                        v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(100).start();
-                        handler.postDelayed(longPressRunnable, 380);
+                        v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start();
+                        handler.postDelayed(longPressRunnable, 420);
                         return true;
 
                     case MotionEvent.ACTION_MOVE:
@@ -519,8 +560,12 @@ public class OverlayService extends Service {
                             holdTriggered = false;
                             VoiceOverlayPlugin.emitEvent("bubbleHoldStop");
                         } else if (dragged) {
-                            snapToEdgeAndSave();
+                            // Free placement anywhere on screen — never snap away from where user dropped it!
+                            savePosition();
                         } else {
+                            // Instant visual feedback right on tap
+                            boolean nextListen = !isListening;
+                            setListeningUi(nextListen, nextListen ? "I am listening…" : "Speak");
                             VoiceOverlayPlugin.emitEvent("bubbleToggle");
                         }
                         return true;
@@ -528,28 +573,6 @@ public class OverlayService extends Service {
                 return false;
             }
         });
-    }
-
-    private void snapToEdgeAndSave() {
-        if (rootView == null || params == null) return;
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        int screenW = dm.widthPixels;
-        int viewW = rootView.getWidth() > 0 ? rootView.getWidth() : dp(132);
-        int margin = dp(8);
-        boolean edgeRight = (params.x + viewW / 2) >= screenW / 2;
-        int targetX = edgeRight ? Math.max(margin, screenW - viewW - margin) : margin;
-        ValueAnimator anim = ValueAnimator.ofInt(params.x, targetX);
-        anim.setDuration(210);
-        anim.setInterpolator(new DecelerateInterpolator());
-        anim.addUpdateListener(a -> {
-            if (rootView == null || params == null) return;
-            params.x = (int) a.getAnimatedValue();
-            try {
-                windowManager.updateViewLayout(rootView, params);
-            } catch (Exception ignored) {}
-        });
-        anim.start();
-        savePosition(edgeRight);
     }
 
     @Override
@@ -572,12 +595,16 @@ public class OverlayService extends Service {
     private void setListeningUi(boolean listening, String customLabel) {
         handler.post(() -> {
             isListening = listening;
-            if (pill == null || labelView == null) return;
-            pill.setBackground(makePillBackground(listening ? "#E11D48" : "#2563EB"));
-            if (customLabel != null && !customLabel.isEmpty()) {
-                labelView.setText(customLabel);
-            } else {
-                labelView.setText(listening ? "Listening…" : "Speak");
+            if (petAvatar != null) {
+                petAvatar.setImageResource(listening ? R.drawable.pet_listen : R.drawable.pet_idle);
+            }
+            if (statusBubble != null) {
+                if (listening) {
+                    statusBubble.setText(customLabel != null && !customLabel.isEmpty() ? customLabel : "I am listening…");
+                    statusBubble.setVisibility(View.VISIBLE);
+                } else {
+                    statusBubble.setVisibility(View.GONE);
+                }
             }
             if (listening) {
                 startPulse();
@@ -586,7 +613,7 @@ public class OverlayService extends Service {
             }
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) {
-                nm.notify(NOTIFICATION_ID, buildNotification(listening ? "Listening…" : "Swar Type bubble is ready"));
+                nm.notify(NOTIFICATION_ID, buildNotification(listening ? "I am listening…" : "Swar Type pet bubble is ready"));
             }
         });
     }

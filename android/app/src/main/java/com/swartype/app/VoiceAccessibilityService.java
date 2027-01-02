@@ -111,7 +111,7 @@ public class VoiceAccessibilityService extends AccessibilityService {
                     }
                     captureAnchorFromNode(node, targetPkg);
                     autoListenActive = true;
-                    OverlayService.updateListeningState(this, true, "Listening…");
+                    OverlayService.updateListeningState(this, true, "I am listening…");
                     VoiceOverlayPlugin.emitEvent("autoListenStart");
                 }
                 return;

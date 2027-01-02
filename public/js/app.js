@@ -636,7 +636,7 @@ const engine = new VoiceEngine({
       setVoiceLevel(0);
       clearLivePushTimer();
     }
-    updateBubbleState(isRec, isRec ? "Listening…" : "Speak");
+    updateBubbleState(isRec, isRec ? "I am listening…" : "Speak");
   },
   onTranscriptUpdate: ({ frozenText, openText, tailText }) => {
     const live = [frozenText, openText, tailText].filter(Boolean).join(" ").trim();
@@ -1033,18 +1033,19 @@ function updateCtaDownloadState(info) {
   }
 
   const { shortName, pct, mbDone, mbTotal, isInit, isDone } = info;
-  const clamped = isDone ? 100 : Math.max(4, Math.min(99, pct || 0));
+  const displayPct = isDone ? 100 : Math.max(0, Math.min(99, Math.round(pct || 0)));
+  const fillPct = isDone ? 100 : Math.max(2, displayPct);
   const text = isDone
     ? `${shortName} ready ✓`
     : isInit
-      ? `Finishing ${shortName}… ${clamped}%`
-      : `Downloading ${shortName} · ${clamped}%`;
+      ? `Finishing ${shortName}… ${displayPct}%`
+      : `Downloading ${shortName} · ${displayPct}%`;
 
   for (const { btn, label } of buttons) {
     if (!btn) continue;
     btn.classList.toggle("is-downloading", !isDone);
     btn.classList.toggle("is-download-done", Boolean(isDone));
-    btn.style.setProperty("--dl-pct", `${clamped}%`);
+    btn.style.setProperty("--dl-pct", `${fillPct}%`);
     btn.disabled = !isDone;
     if (label) label.textContent = text;
   }

@@ -2,9 +2,13 @@
 // Note: Firebase Web SDK config values are public client identifiers.
 // Access control is strictly enforced by firestore.rules, Authorized Domains, and App Check.
 
+const isVercelProd =
+  typeof window !== "undefined" &&
+  window.location?.hostname === "swartype.vercel.app";
+
 export const FIREBASE_CONFIG = globalThis.__SWAR_FIREBASE_CONFIG__ || {
   apiKey: "AIzaSyBhYzTfjzYQGHCS9Bmz3EmD6ueLxTzRCu4",
-  authDomain: "swar-type.firebaseapp.com",
+  authDomain: isVercelProd ? "swartype.vercel.app" : "swar-type.firebaseapp.com",
   projectId: "swar-type",
   storageBucket: "swar-type.firebasestorage.app",
   messagingSenderId: "688379670195",

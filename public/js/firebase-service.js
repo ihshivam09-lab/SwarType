@@ -318,11 +318,14 @@ export function friendlyAuthError(err) {
   if (code === "auth/network-request-failed") {
     return "Check your internet connection and try again.";
   }
-  if (code === "auth/popup-closed-by-user") {
+  if (code === "auth/popup-closed-by-user" || code === "auth/redirect-cancelled-by-user") {
     return "Google sign-in was cancelled.";
   }
   if (code === "auth/unauthorized-domain") {
     return "This domain is not yet authorized in Firebase Authentication.";
+  }
+  if (/redirect_uri_mismatch/i.test(err?.message || "")) {
+    return "Add https://swartype.vercel.app/__/auth/handler to Authorized redirect URIs in Google Cloud Console.";
   }
   return err?.message || "Something went wrong. Please try again.";
 }
